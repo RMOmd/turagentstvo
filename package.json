@@ -6,9 +6,17 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test": "node --no-warnings --import ./tests/register-alias.mjs --test tests/*.test.ts",
+    "catalog:export": "node scripts/export-catalog.mjs",
+    "catalog:import": "node scripts/import-catalog.mjs",
+    "sync:ratings": "node scripts/sync-all-ratings.mjs",
+    "status:ratings": "node scripts/status-ratings.mjs",
+    "audit:unrated": "node scripts/audit-unrated.mjs"
   },
   "dependencies": {
+    "@google/genai": "^3.6.1",
+    "lucide-react": "^1.83.0",
     "next": "16.4.6",
     "react": "19.3.0",
     "react-dom": "19.3.0"

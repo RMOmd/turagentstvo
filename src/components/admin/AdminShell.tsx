@@ -1,0 +1,132 @@
+'use client';
+
+import React, { useState } from 'react';
+import Link from 'next/link';
+import { usePathname, useRouter } from 'next/navigation';
+import {
+  Compass,
+  Sparkles,
+  Layers,
+  Users,
+  ExternalLink,
+  LogOut,
+  ShieldCheck,
+} from 'lucide-react';
+import type { AdminUser } from '@/types/admin';
+
+interface Props {
+  admin: AdminUser;
+  children: React.ReactNode;
+}
+
+export default function AdminShell({ admin, children }: Props) {
+  const pathname = usePathname();
+  const router = useRouter();
+  const [loggingOut, setLoggingOut] = useState(false);
+
+  async function handleLogout() {
+    setLoggingOut(true);
+    try {
+      await fetch('/api/admin/auth/logout', { method: 'POST' });
+      router.replace('/admin/login');
+      router.refresh();
+    } finally {
+      setLoggingOut(false);
+    }
+  }
+
+  const navItems = [
+    { href: '/admin/stories', label: 'Stories', icon: Sparkles, show: true },
+    { href: '/admin/collections', label: 'Подборки', icon: Layers, show: true },
+    { href: '/admin/users', label: 'Администраторы', icon: Users, show: admin.role === 'superadmin' },
+  ].filter((item) => item.show);
+
+  return (
+    <div className="min-h-screen bg-[#F4F6F9] text-[#0F1419] flex flex-col">
+      <header className="sticky top-0 z-30 bg-[#0F1419] text-white border-b border-white/10">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+          <div className="flex items-center gap-4">
+            <Link href="/admin/stories" className="flex items-center gap-2">
+              <Compass className="h-5 w-5 text-[#007A87]" />
+              <span className="font-mono text-sm font-bold tracking-[0.18em]">AERO // ADMIN</span>
+            </Link>
+
+            <nav className="hidden md:flex items-center gap-1.5">
+              {navItems.map((item) => {
+                const Icon = item.icon;
+                const active = pathname.startsWith(item.href);
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                      active
+                        ? 'bg-[#007A87] text-white'
+                        : 'text-white/70 hover:text-white hover:bg-[#161B22]'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    {item.label}
+                  </Link>
+                );
+              })}
+            </nav>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            <div className="hidden sm:flex items-center gap-2 rounded-full bg-[#161B22] border border-white/10 px-3 py-1 text-xs">
+              <ShieldCheck className="h-3.5 w-3.5 text-[#D96B27]" />
+              <span className="font-semibold text-white">{admin.name}</span>
+              <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] uppercase tracking-wider text-white/75">
+                {admin.role}
+              </span>
+            </div>
+
+            <a
+              href="/"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-[#161B22] px-3 py-1.5 text-xs font-medium text-white/90 hover:border-[#007A87] transition-colors"
+            >
+              <ExternalLink className="h-3.5 w-3.5 text-[#007A87]" />
+              <span className="hidden sm:inline">Открыть сайт</span>
+            </a>
+
+            <button
+              onClick={handleLogout}
+              disabled={loggingOut}
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#D96B27] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#c25b1d] disabled:opacity-50 transition-colors"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span>Выйти</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Мобильная навигация */}
+        <div className="flex md:hidden items-center gap-1.5 overflow-x-auto px-4 pb-2.5 no-scrollbar">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = pathname.startsWith(item.href);
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                className={`shrink-0 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold transition-colors ${
+                  active ? 'bg-[#007A87] text-white' : 'bg-[#161B22] text-white/75 border border-white/10'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {item.label}
+              </Link>
+            );
+          })}
+        </div>
+      </header>
+
+      <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6">
+        {children}
+      </main>
+    </div>
+  );
+}
