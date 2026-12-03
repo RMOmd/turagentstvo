@@ -1,10 +1,12 @@
 import { Suspense } from 'react';
 import { requireAdminPage } from '@/lib/admin/auth';
+import { getNewBookingsCount } from '@/lib/bookings';
 import AdminShell from '@/components/admin/AdminShell';
 
 async function ProtectedAdminLayout({ children }: { children: React.ReactNode }) {
   const admin = await requireAdminPage();
-  return <AdminShell admin={admin}>{children}</AdminShell>;
+  const newBookingsCount = getNewBookingsCount();
+  return <AdminShell admin={admin} newBookingsCount={newBookingsCount}>{children}</AdminShell>;
 }
 
 export default function AdminPanelLayout({ children }: { children: React.ReactNode }) {

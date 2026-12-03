@@ -9,6 +9,7 @@ import {
   Layers,
   Users,
   Star,
+  Inbox,
   RefreshCw,
   ExternalLink,
   LogOut,
@@ -19,10 +20,11 @@ import type { SyncRunReport } from '@/lib/sync/sync-service';
 
 interface Props {
   admin: AdminUser;
+  newBookingsCount?: number;
   children: React.ReactNode;
 }
 
-export default function AdminShell({ admin, children }: Props) {
+export default function AdminShell({ admin, newBookingsCount = 0, children }: Props) {
   const pathname = usePathname();
   const router = useRouter();
   const [loggingOut, setLoggingOut] = useState(false);
@@ -60,10 +62,11 @@ export default function AdminShell({ admin, children }: Props) {
   }
 
   const navItems = [
-    { href: '/admin/stories', label: 'Stories', icon: Sparkles, show: true },
-    { href: '/admin/collections', label: 'Подборки', icon: Layers, show: true },
-    { href: '/admin/ratings', label: 'Рейтинги', icon: Star, show: true },
-    { href: '/admin/users', label: 'Администраторы', icon: Users, show: admin.role === 'superadmin' },
+    { href: '/admin/bookings', label: 'Заявки', icon: Inbox, show: true, badge: newBookingsCount },
+    { href: '/admin/stories', label: 'Stories', icon: Sparkles, show: true, badge: 0 },
+    { href: '/admin/collections', label: 'Подборки', icon: Layers, show: true, badge: 0 },
+    { href: '/admin/ratings', label: 'Рейтинги', icon: Star, show: true, badge: 0 },
+    { href: '/admin/users', label: 'Администраторы', icon: Users, show: admin.role === 'superadmin', badge: 0 },
   ].filter((item) => item.show);
 
   return (
@@ -92,6 +95,11 @@ export default function AdminShell({ admin, children }: Props) {
                   >
                     <Icon className="h-3.5 w-3.5" />
                     {item.label}
+                    {item.badge > 0 && (
+                      <span className="ml-0.5 rounded-full bg-[#D96B27] px-1.5 py-0.2 text-[10px] font-bold text-white">
+                        {item.badge}
+                      </span>
+                    )}
                   </Link>
                 );
               })}
@@ -154,6 +162,11 @@ export default function AdminShell({ admin, children }: Props) {
               >
                 <Icon className="h-3.5 w-3.5" />
                 {item.label}
+                {item.badge > 0 && (
+                  <span className="ml-0.5 rounded-full bg-[#D96B27] px-1.5 py-0.2 text-[10px] font-bold text-white">
+                    {item.badge}
+                  </span>
+                )}
               </Link>
             );
           })}

@@ -307,13 +307,18 @@ export default function TravelWorkspace({
   const [bookingOpen, setBookingOpen] = useState(false);
   const [clientName, setClientName] = useState('');
   const [clientContact, setClientContact] = useState('');
+  const [bookingConsent, setBookingConsent] = useState(false);
+  const [bookingHoneypot, setBookingHoneypot] = useState('');
+  const [bookingError, setBookingError] = useState('');
+  const [bookingServerTotal, setBookingServerTotal] = useState('');
   const [bookingId, setBookingId] = useState<number | null>(null);
   const [bookingSubmitting, setBookingSubmitting] = useState(false);
 
   async function submitBooking(e: React.FormEvent) {
     e.preventDefault();
-    if (!bookingHotel || !clientName.trim() || !clientContact.trim()) return;
+    if (!bookingHotel || !clientName.trim() || !clientContact.trim() || !bookingConsent) return;
     setBookingSubmitting(true);
+    setBookingError('');
     try {
       const res = await fetch('/api/bookings', {
         method: 'POST',
@@ -325,14 +330,28 @@ export default function TravelWorkspace({
           date_from: dateFrom,
           date_to: dateTo,
           guests,
+          children: childrenCount,
           nights,
+          currency,
+          lang,
+          consent_accepted: bookingConsent,
+          website: bookingHoneypot,
           total_display: formatPrice(bookingHotel.base_price_night_rub * nights),
           client_name: clientName,
           client_contact: clientContact,
         }),
       });
-      const data = (await res.json()) as { booking_id?: number };
-      if (data.booking_id) setBookingId(data.booking_id);
+      const data = (await res.json()) as { booking_id?: number; total_display?: string; error?: string };
+      if (!res.ok) {
+        setBookingError(data.error || t.bookingErrorGeneric);
+        return;
+      }
+      if (data.booking_id) {
+        setBookingId(data.booking_id);
+        setBookingServerTotal(data.total_display || formatPrice(bookingHotel.base_price_night_rub * nights));
+      }
+    } catch {
+      setBookingError(t.bookingErrorGeneric);
     } finally {
       setBookingSubmitting(false);
     }
@@ -1856,7 +1875,7 @@ export default function TravelWorkspace({
                   {lang === 'ru' ? `Заявка #${bookingId} принята!` : lang === 'ro' ? `Cererea #${bookingId} a fost trimisă!` : `Request #${bookingId} received!`}
                 </div>
                 <p className="text-xs text-[#0F1419]/80">
-                  {bookingHotel.name} · {translateCountry(bookingHotel.country, lang)} · {dateFrom} — {dateTo} · {formatPrice(bookingHotel.base_price_night_rub * nights)}
+                  {bookingHotel.name} · {translateCountry(bookingHotel.country, lang)} · {dateFrom} — {dateTo} · {bookingServerTotal || formatPrice(bookingHotel.base_price_night_rub * nights)}
                 </p>
                 <p className="text-xs text-[#0F1419]/60 pt-1">
                   {lang === 'ru'
@@ -1894,8 +1913,21 @@ export default function TravelWorkspace({
                 </div>
 
                 <div className="space-y-2">
+                  {/* Скрытое анти-спам поле (honeypot) */}
+                  <div className="sr-only" aria-hidden="true">
+                    <input
+                      type="text"
+                      name="website"
+                      tabIndex={-1}
+                      autoComplete="off"
+                      value={bookingHoneypot}
+                      onChange={(e) => setBookingHoneypot(e.target.value)}
+                    />
+                  </div>
                   <input
                     required
+                    minLength={2}
+                    maxLength={80}
                     value={clientName}
                     onChange={(e) => setClientName(e.target.value)}
                     placeholder={lang === 'ru' ? 'Ваше имя' : lang === 'ro' ? 'Numele dvs.' : 'Your name'}
@@ -1903,16 +1935,44 @@ export default function TravelWorkspace({
                   />
                   <input
                     required
+                    minLength={5}
+                    maxLength={100}
                     value={clientContact}
                     onChange={(e) => setClientContact(e.target.value)}
-                    placeholder={lang === 'ru' ? 'Телефон / Telegram / WhatsApp' : lang === 'ro' ? 'Telefon / Telegram / WhatsApp' : 'Phone / Telegram / WhatsApp'}
+                    placeholder={lang === 'ru' ? 'Телефон или email' : lang === 'ro' ? 'Telefon sau email' : 'Phone or email'}
                     className="w-full rounded-xl border border-[#0F1419]/15 px-3.5 py-2.5 text-xs sm:text-sm outline-none focus:border-[#007A87]"
                   />
+                  <label className="flex items-start gap-2 pt-1 text-[11px] text-[#0F1419]/75 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={bookingConsent}
+                      onChange={(e) => setBookingConsent(e.target.checked)}
+                      className="mt-0.5 rounded border-[#0F1419]/30 text-[#007A87] focus:ring-[#007A87]"
+                    />
+                    <span>
+                      {t.bookingConsentPrefix}
+                      <a
+                        href="/privacy"
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-[#007A87] underline hover:text-[#005f69]"
+                      >
+                        {t.bookingPrivacyLink}
+                      </a>
+                      {t.bookingConsentSuffix}
+                    </span>
+                  </label>
                 </div>
+
+                {bookingError && (
+                  <div className="rounded-xl bg-[#D96B27]/10 border border-[#D96B27]/35 px-3 py-2 text-xs text-[#9f3f06]">
+                    {bookingError}
+                  </div>
+                )}
 
                 <button
                   type="submit"
-                  disabled={bookingSubmitting}
+                  disabled={bookingSubmitting || !bookingConsent}
                   className="w-full rounded-xl bg-[#D96B27] py-3 text-xs sm:text-sm font-semibold text-white hover:bg-[#c25b1d] disabled:opacity-50 transition-colors shadow-sm"
                 >
                   {bookingSubmitting

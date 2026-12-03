@@ -85,6 +85,10 @@ export const I18N = {
     chatErrorFallback: 'Не удалось получить ответ от AI-ассистента. Попробуйте ещё раз.',
     noData: 'нет данных',
     fxRateNote: 'курс от {date}',
+    bookingConsentPrefix: 'Согласен с ',
+    bookingPrivacyLink: 'политикой обработки персональных данных',
+    bookingConsentSuffix: ' (связь по заявке)',
+    bookingErrorGeneric: 'Проверьте корректность имени, телефона/email и дат.',
   },
   ro: {
     navSearch: 'Căutare',
@@ -170,6 +174,10 @@ export const I18N = {
     chatErrorFallback: 'Nu am putut obține răspuns de la asistentul AI. Încercați din nou.',
     noData: 'fără date',
     fxRateNote: 'curs din {date}',
+    bookingConsentPrefix: 'Sunt de acord cu ',
+    bookingPrivacyLink: 'politica de confidențialitate și prelucrare a datelor',
+    bookingConsentSuffix: ' (pentru procesarea cererii)',
+    bookingErrorGeneric: 'Verificați numele, telefonul/email-ul și datele de călătorie.',
   },
   en: {
     navSearch: 'Search',
@@ -255,6 +263,10 @@ export const I18N = {
     chatErrorFallback: 'Could not reach the AI assistant right now. Please try again.',
     noData: 'no data',
     fxRateNote: 'FX rate {date}',
+    bookingConsentPrefix: 'I agree to the ',
+    bookingPrivacyLink: 'personal data processing policy',
+    bookingConsentSuffix: ' (to contact me about this request)',
+    bookingErrorGeneric: 'Please check your name, phone/email, and travel dates.',
   },
 } as const;
 

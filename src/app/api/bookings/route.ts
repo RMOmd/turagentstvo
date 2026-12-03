@@ -1,46 +1,49 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getDb } from '@/lib/db';
+import {
+  createBookingRecord,
+  notifyBookingTelegram,
+  validateBookingRequest,
+  verifyTurnstileToken,
+  type BookingInput,
+} from '@/lib/bookings';
+import { getClientIp } from '@/lib/client-ip';
+import { checkRateLimit } from '@/lib/rate-limit';
 
 export async function POST(req: NextRequest) {
-  const body = (await req.json().catch(() => ({}))) as {
-    hotel_id?: number;
-    hotel_name?: string;
-    departure_city?: string;
-    date_from?: string;
-    date_to?: string;
-    guests?: number;
-    nights?: number;
-    total_display?: string;
-    client_name?: string;
-    client_contact?: string;
-  };
-
-  if (!body.client_name?.trim() || !body.client_contact?.trim() || !body.hotel_id) {
-    return NextResponse.json({ error: 'Missing required fields' }, { status: 400 });
+  const clientIp = getClientIp(req);
+  const rl = checkRateLimit(`booking:${clientIp}`, 5, 3_600_000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: 'Слишком много заявок. Попробуйте позже.' },
+      { status: 429, headers: { 'Retry-After': String(rl.retryAfterSec) } }
+    );
   }
 
-  const db = getDb();
-  const res = db
-    .prepare(
-      `INSERT INTO bookings (
-        hotel_id, hotel_name, departure_city, date_from, date_to,
-        guests, nights, total_display, client_name, client_contact, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .run(
-      body.hotel_id,
-      body.hotel_name || '',
-      body.departure_city || 'Кишинёв (RMO)',
-      body.date_from || '',
-      body.date_to || '',
-      body.guests || 2,
-      body.nights || 7,
-      body.total_display || '',
-      body.client_name.trim(),
-      body.client_contact.trim(),
-      new Date().toISOString()
+  const body = (await req.json().catch(() => ({}))) as BookingInput;
+  const validated = validateBookingRequest(body);
+
+  if (!validated.ok) {
+    return NextResponse.json({ error: validated.error }, { status: validated.status });
+  }
+
+  if (validated.honeypot) {
+    return NextResponse.json({ ok: true });
+  }
+
+  const captchaOk = await verifyTurnstileToken(body.turnstile_token, clientIp);
+  if (!captchaOk) {
+    return NextResponse.json(
+      { error: 'Не пройдена проверка защиты от ботов. Попробуйте снова.' },
+      { status: 400 }
     );
+  }
 
-  return NextResponse.json({ ok: true, booking_id: Number(res.lastInsertRowid) });
+  const bookingId = createBookingRecord(validated.data);
+  await notifyBookingTelegram(bookingId, validated.data);
+
+  return NextResponse.json({
+    ok: true,
+    booking_id: bookingId,
+    total_display: validated.data.totalDisplay,
+  });
 }
-
