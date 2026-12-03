@@ -6,7 +6,6 @@ import {
   MapPin,
   Search,
   Sparkles,
-  RefreshCw,
   MessageSquare,
   Send,
   Check,
@@ -23,7 +22,6 @@ import {
 import type { CityEvent, CountryInfo, Hotel, HotelReview, HotelSearchParams } from '@/types/travel';
 import type { StoryRecord, StoryRingAccent } from '@/types/admin';
 import type { AgentResponse } from '@/lib/agent/travel-agent';
-import type { SyncRunReport } from '@/lib/sync/sync-service';
 import { I18N, localizeText, translateCountry, type Lang } from '@/lib/i18n';
 
 interface Props {
@@ -310,10 +308,6 @@ export default function TravelWorkspace({ initialCountries, initialHotels, initi
     }
   }
 
-  // Синхронизация
-  const [syncing, setSyncing] = useState(false);
-  const [syncReport, setSyncReport] = useState<SyncRunReport | null>(null);
-
   // Чат-агент
   const [chatOpen, setChatOpen] = useState(false);
   const [chatInput, setChatInput] = useState('');
@@ -576,18 +570,6 @@ export default function TravelWorkspace({ initialCountries, initialHotels, initi
     document.getElementById('hotels')?.scrollIntoView({ behavior: 'smooth' });
   }
 
-  async function handleSync() {
-    setSyncing(true);
-    try {
-      const res = await fetch('/api/sync', { method: 'POST' });
-      const data = (await res.json()) as { report: SyncRunReport };
-      setSyncReport(data.report);
-      await fetchHotels();
-    } finally {
-      setSyncing(false);
-    }
-  }
-
   async function sendChat(text: string) {
     const trimmed = text.trim();
     if (!trimmed || chatLoading) return;
@@ -726,14 +708,6 @@ export default function TravelWorkspace({ initialCountries, initialHotels, initi
               ))}
             </div>
             <button
-              onClick={handleSync}
-              disabled={syncing}
-              className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-[#161B22] px-3 py-1.5 text-xs font-medium text-white/90 hover:border-[#007A87] transition-colors disabled:opacity-50"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 text-[#007A87] ${syncing ? 'animate-spin' : ''}`} />
-              <span className="hidden sm:inline">{syncing ? t.syncingBtn : t.syncBtn}</span>
-            </button>
-            <button
               onClick={() => setChatOpen((v) => !v)}
               className="inline-flex items-center gap-1.5 rounded-full bg-[#007A87] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#006470] transition-colors"
             >
@@ -742,20 +716,6 @@ export default function TravelWorkspace({ initialCountries, initialHotels, initi
             </button>
           </div>
         </div>
-
-        {syncReport && (
-          <div className="bg-[#161B22] border-t border-white/10 px-4 py-2 text-xs text-white/85">
-            <div className="mx-auto flex max-w-7xl items-center justify-between gap-2">
-              <span>
-                Источников: <b>{syncReport.checked_sources}</b> · Новых отзывов: <b>{syncReport.inserted_reviews}</b> ·
-                Дублей пропущено: <b>{syncReport.skipped_duplicates}</b> · Пересчитано: <b>{syncReport.rescored_hotels}</b>
-              </span>
-              <button onClick={() => setSyncReport(null)} className="text-[#D96B27] font-medium">
-                Закрыть
-              </button>
-            </div>
-          </div>
-        )}
       </header>
 
       {/* Блок «Stories» (~96px): динамические кружочки из админки в стиле Instagram / Telegram */}

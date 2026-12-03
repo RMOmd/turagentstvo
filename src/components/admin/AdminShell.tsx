@@ -8,11 +8,14 @@ import {
   Sparkles,
   Layers,
   Users,
+  Star,
+  RefreshCw,
   ExternalLink,
   LogOut,
   ShieldCheck,
 } from 'lucide-react';
 import type { AdminUser } from '@/types/admin';
+import type { SyncRunReport } from '@/lib/sync/sync-service';
 
 interface Props {
   admin: AdminUser;
@@ -23,6 +26,27 @@ export default function AdminShell({ admin, children }: Props) {
   const pathname = usePathname();
   const router = useRouter();
   const [loggingOut, setLoggingOut] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [syncReport, setSyncReport] = useState<SyncRunReport | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
+
+  async function handleAdminSync() {
+    setSyncing(true);
+    setSyncError(null);
+    try {
+      const res = await fetch('/api/admin/sync', { method: 'POST' });
+      const data = (await res.json()) as { report?: SyncRunReport; error?: string };
+      if (!res.ok) {
+        setSyncError(data.error || 'Ошибка синхронизации');
+        return;
+      }
+      if (data.report) setSyncReport(data.report);
+    } catch {
+      setSyncError('Сетевая ошибка синхронизации');
+    } finally {
+      setSyncing(false);
+    }
+  }
 
   async function handleLogout() {
     setLoggingOut(true);
@@ -38,6 +62,7 @@ export default function AdminShell({ admin, children }: Props) {
   const navItems = [
     { href: '/admin/stories', label: 'Stories', icon: Sparkles, show: true },
     { href: '/admin/collections', label: 'Подборки', icon: Layers, show: true },
+    { href: '/admin/ratings', label: 'Рейтинги', icon: Star, show: true },
     { href: '/admin/users', label: 'Администраторы', icon: Users, show: admin.role === 'superadmin' },
   ].filter((item) => item.show);
 
@@ -82,6 +107,17 @@ export default function AdminShell({ admin, children }: Props) {
               </span>
             </div>
 
+            {admin.role === 'superadmin' && (
+              <button
+                onClick={handleAdminSync}
+                disabled={syncing}
+                className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-[#161B22] px-3 py-1.5 text-xs font-medium text-white/90 hover:border-[#007A87] transition-colors disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 text-[#007A87] ${syncing ? 'animate-spin' : ''}`} />
+                <span className="hidden sm:inline">{syncing ? 'Синхр...' : 'Синхронизация'}</span>
+              </button>
+            )}
+
             <a
               href="/"
               target="_blank"
@@ -122,6 +158,30 @@ export default function AdminShell({ admin, children }: Props) {
             );
           })}
         </div>
+
+        {(syncReport || syncError) && (
+          <div className="bg-[#161B22] border-t border-white/10 px-4 py-2 text-xs text-white/85">
+            <div className="mx-auto flex max-w-7xl items-center justify-between gap-2">
+              {syncError ? (
+                <span className="text-red-300">{syncError}</span>
+              ) : (
+                <span>
+                  Источников: <b>{syncReport!.checked_sources}</b> · Новых отзывов: <b>{syncReport!.inserted_reviews}</b> ·
+                  Дублей пропущено: <b>{syncReport!.skipped_duplicates}</b> · Пересчитано: <b>{syncReport!.rescored_hotels}</b>
+                </span>
+              )}
+              <button
+                onClick={() => {
+                  setSyncReport(null);
+                  setSyncError(null);
+                }}
+                className="text-[#D96B27] font-medium"
+              >
+                Закрыть
+              </button>
+            </div>
+          </div>
+        )}
       </header>
 
       <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6">

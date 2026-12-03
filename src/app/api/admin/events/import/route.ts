@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { requireAdminApi } from '@/lib/admin/auth';
 import { CityEventInput, upsertCityEvents } from '@/lib/events-repo';
 
 export async function POST(req: NextRequest) {
+  const auth = await requireAdminApi({ requireSuperadmin: true });
+  if (auth.error) return auth.error;
+
   const body = (await req.json().catch(() => null)) as
     | { events?: CityEventInput[] }
     | CityEventInput[]

@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { requireAdminApi } from '@/lib/admin/auth';
 import { discoverHotelsByCountry } from '@/lib/sync/discover-hotels';
 
 export async function POST(req: NextRequest) {
+  const auth = await requireAdminApi({ requireSuperadmin: true });
+  if (auth.error) return auth.error;
+
   const body = (await req.json().catch(() => ({}))) as {
     countries?: string[];
     limit?: number;
@@ -22,4 +26,3 @@ export async function POST(req: NextRequest) {
 
   return NextResponse.json({ results });
 }
-

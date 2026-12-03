@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { requireAdminApi } from '@/lib/admin/auth';
 import { getDb } from '@/lib/db';
 import { ensureSeeded } from '@/lib/seed';
 import { DISCOVER_COUNTRIES } from '@/lib/sync/discover-hotels';
@@ -21,6 +22,9 @@ function slugify(text: string): string {
 }
 
 export async function POST(req: NextRequest) {
+  const auth = await requireAdminApi({ requireSuperadmin: true });
+  if (auth.error) return auth.error;
+
   ensureSeeded();
   const body = (await req.json()) as {
     country_code: string;
@@ -91,4 +95,3 @@ export async function POST(req: NextRequest) {
 
   return NextResponse.json({ country: target.name, received: body.hotels?.length ?? 0, inserted });
 }
-

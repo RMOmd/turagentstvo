@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
+import { getClientIp } from '@/lib/client-ip';
+import { checkRateLimit } from '@/lib/rate-limit';
 
 type TargetLang = 'ru' | 'ro' | 'en';
 
@@ -104,6 +106,14 @@ export async function POST(
   req: NextRequest,
   context: { params: Promise<{ id: string }> },
 ) {
+  const rl = checkRateLimit(`translate:${getClientIp(req)}`, 30, 60_000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: 'Too many requests' },
+      { status: 429, headers: { 'Retry-After': String(rl.retryAfterSec) } }
+    );
+  }
+
   try {
     const { id } = await context.params;
     const hotelId = Number(id);

@@ -158,7 +158,7 @@ const LABELS: Record<
 
 const PAGE_SIZE = 25;
 
-export default function RatingsManager() {
+export default function RatingsManager({ embeddedInAdmin = false }: { embeddedInAdmin?: boolean }) {
   const [lang, setLang] = useState<Lang>('ru');
   const [hotels, setHotels] = useState<RatingHotelRow[]>([]);
   const [countries, setCountries] = useState<string[]>([]);
@@ -189,7 +189,7 @@ export default function RatingsManager() {
       if (country) sp.set('country', country);
       if (q.trim()) sp.set('q', q.trim());
 
-      const res = await fetch(`/api/ratings?${sp.toString()}`);
+      const res = await fetch(`/api/admin/ratings?${sp.toString()}`);
       const data = (await res.json()) as {
         total: number;
         hotels: RatingHotelRow[];
@@ -212,7 +212,7 @@ export default function RatingsManager() {
   async function toggleRescore(h: RatingHotelRow) {
     setTogglingId(h.id);
     try {
-      const res = await fetch('/api/ratings', {
+      const res = await fetch('/api/admin/ratings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ hotelId: h.id, action: 'toggle_rescore' }),
@@ -242,7 +242,7 @@ export default function RatingsManager() {
 
   async function toggleClosed(h: RatingHotelRow) {
     try {
-      const res = await fetch('/api/ratings', {
+      const res = await fetch('/api/admin/ratings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ hotelId: h.id, action: 'toggle_closed' }),
@@ -306,7 +306,7 @@ export default function RatingsManager() {
       return next;
     });
     try {
-      const res = await fetch('/api/ratings', {
+      const res = await fetch('/api/admin/ratings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -366,36 +366,55 @@ export default function RatingsManager() {
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
   return (
-    <div className="min-h-screen bg-[#F4F6F9] text-[#0F1419]">
-      <header className="sticky top-0 z-30 border-b border-white/10 bg-[#0F1419] text-white">
-        <div className="mx-auto flex max-w-7xl items-center justify-between px-4 py-3">
-          <div className="flex items-center gap-3">
-            <Link
-              href="/"
-              className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1.5 text-xs font-semibold hover:bg-white/20"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              {t.back}
-            </Link>
-            <span className="text-sm font-bold tracking-wider">AERO // ROUTE</span>
-          </div>
-          <div className="flex items-center gap-1 rounded-full bg-white/10 p-0.5 text-[11px] font-semibold">
-            {(['ru', 'ro', 'en'] as Lang[]).map((code) => (
-              <button
-                key={code}
-                onClick={() => setLang(code)}
-                className={`rounded-full px-2.5 py-1 uppercase transition-colors ${
-                  lang === code ? 'bg-[#D96B27] text-white' : 'text-white/70 hover:text-white'
-                }`}
+    <div className={embeddedInAdmin ? 'text-[#0F1419]' : 'min-h-screen bg-[#F4F6F9] text-[#0F1419]'}>
+      {!embeddedInAdmin && (
+        <header className="sticky top-0 z-30 border-b border-white/10 bg-[#0F1419] text-white">
+          <div className="mx-auto flex max-w-7xl items-center justify-between px-4 py-3">
+            <div className="flex items-center gap-3">
+              <Link
+                href="/"
+                className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1.5 text-xs font-semibold hover:bg-white/20"
               >
-                {code}
-              </button>
-            ))}
+                <ArrowLeft className="h-3.5 w-3.5" />
+                {t.back}
+              </Link>
+              <span className="text-sm font-bold tracking-wider">AERO // ROUTE</span>
+            </div>
+            <div className="flex items-center gap-1 rounded-full bg-white/10 p-0.5 text-[11px] font-semibold">
+              {(['ru', 'ro', 'en'] as Lang[]).map((code) => (
+                <button
+                  key={code}
+                  onClick={() => setLang(code)}
+                  className={`rounded-full px-2.5 py-1 uppercase transition-colors ${
+                    lang === code ? 'bg-[#D96B27] text-white' : 'text-white/70 hover:text-white'
+                  }`}
+                >
+                  {code}
+                </button>
+              ))}
+            </div>
           </div>
-        </div>
-      </header>
+        </header>
+      )}
 
-      <main className="mx-auto max-w-7xl px-4 py-6 space-y-5">
+      <main className={embeddedInAdmin ? 'space-y-5' : 'mx-auto max-w-7xl px-4 py-6 space-y-5'}>
+        {embeddedInAdmin && (
+          <div className="flex items-center justify-end gap-1">
+            <div className="inline-flex items-center gap-1 rounded-full bg-[#0F1419]/10 p-0.5 text-[11px] font-semibold">
+              {(['ru', 'ro', 'en'] as Lang[]).map((code) => (
+                <button
+                  key={code}
+                  onClick={() => setLang(code)}
+                  className={`rounded-full px-2.5 py-1 uppercase transition-colors ${
+                    lang === code ? 'bg-[#D96B27] text-white' : 'text-[#0F1419]/70 hover:text-[#0F1419]'
+                  }`}
+                >
+                  {code}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
         {/* Карточки общей статистики базы */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div className="rounded-2xl border border-[#0F1419]/10 bg-white p-4 shadow-xs">

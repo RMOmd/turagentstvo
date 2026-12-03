@@ -1,8 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { requireAdminApi } from '@/lib/admin/auth';
 import { getNuiteeConfig, pingNuiteeMcp, syncHotelsFromNuitee } from '@/lib/nuitee/client';
 import { getDb } from '@/lib/db';
 
 export async function GET() {
+  const auth = await requireAdminApi();
+  if (auth.error) return auth.error;
+
   const cfg = getNuiteeConfig();
   const mcp = await pingNuiteeMcp();
   const db = getDb();
@@ -24,6 +28,9 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
+  const auth = await requireAdminApi({ requireSuperadmin: true });
+  if (auth.error) return auth.error;
+
   const body = (await req.json().catch(() => ({}))) as {
     countryCode?: string;
     city?: string;

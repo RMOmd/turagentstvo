@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
+import { requireAdminApi } from '@/lib/admin/auth';
 import { getDb } from '@/lib/db';
 
 const execFileAsync = promisify(execFile);
@@ -119,6 +120,9 @@ async function parseTripAdvisorUrl(url: string): Promise<{ score5: number | null
 }
 
 export async function GET(req: NextRequest) {
+  const auth = await requireAdminApi();
+  if (auth.error) return auth.error;
+
   const db = getDb();
   const { searchParams } = new URL(req.url);
   const country = searchParams.get('country')?.trim() || '';
@@ -199,6 +203,9 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  const auth = await requireAdminApi();
+  if (auth.error) return auth.error;
+
   try {
     const body = (await req.json()) as {
       hotelId?: number;

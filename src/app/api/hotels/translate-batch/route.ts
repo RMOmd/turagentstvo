@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
+import { getClientIp } from '@/lib/client-ip';
+import { checkRateLimit } from '@/lib/rate-limit';
 
 type TargetLang = 'ru' | 'ro' | 'en';
 const hasCyrillic = (text: string) => /[а-яА-ЯёЁ]/.test(text);
@@ -25,6 +27,14 @@ async function translateText(text: string, targetLang: TargetLang): Promise<stri
 }
 
 export async function POST(req: NextRequest) {
+  const rl = checkRateLimit(`translate:${getClientIp(req)}`, 30, 60_000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: 'Too many requests' },
+      { status: 429, headers: { 'Retry-After': String(rl.retryAfterSec) } }
+    );
+  }
+
   try {
     const body = (await req.json().catch(() => ({}))) as { ids?: unknown; lang?: string };
     const lang: TargetLang | null =
