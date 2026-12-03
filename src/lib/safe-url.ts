@@ -15,6 +15,8 @@ export const TRIPADVISOR_HOSTS: ReadonlySet<string> = new Set([
   'tripadvisor.ru',
   'www.tripadvisor.ro',
   'www.tripadvisor.co.uk',
+  'www.tripadvisor.com.gr',
+  'www.tripadvisor.com.tr',
   'www.tripadvisor.de',
   'www.tripadvisor.fr',
   'www.tripadvisor.es',
