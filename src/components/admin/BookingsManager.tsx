@@ -72,8 +72,40 @@ export default function BookingsManager() {
   }, [statusFilter, page]);
 
   useEffect(() => {
-    loadBookings();
-  }, [loadBookings]);
+    let cancelled = false;
+    const sp = new URLSearchParams({
+      status: statusFilter,
+      limit: String(PAGE_SIZE),
+      offset: String(page * PAGE_SIZE),
+    });
+    fetch(`/api/admin/bookings?${sp.toString()}`)
+      .then((res) => res.json().then((data) => ({ ok: res.ok, data })))
+      .then(({ ok, data }) => {
+        if (cancelled) return;
+        const payload = data as {
+          bookings?: AdminBookingRow[];
+          total?: number;
+          counts?: typeof counts;
+          error?: string;
+        };
+        if (!ok) {
+          setError(payload.error || 'Не удалось загрузить заявки');
+          return;
+        }
+        setBookings(payload.bookings || []);
+        setTotal(payload.total || 0);
+        if (payload.counts) setCounts(payload.counts);
+      })
+      .catch(() => {
+        if (!cancelled) setError('Не удалось загрузить заявки');
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [statusFilter, page]);
 
   async function updateBooking(
     id: number,

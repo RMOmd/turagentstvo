@@ -4,7 +4,7 @@ import { getAllCountries, searchHotels } from '@/lib/hotels-repo';
 import { searchCityEvents } from '@/lib/events-repo';
 import { getPublicStories } from '@/lib/stories-repo';
 import { getFxRatesSnapshot } from '@/lib/fx';
-import TravelWorkspace from '@/components/TravelWorkspace';
+import TravelWorkspace from '@/components/travel/TravelWorkspace';
 
 async function LiveTravelWorkspace() {
   await connection();
@@ -33,6 +33,8 @@ async function LiveTravelWorkspace() {
       initialEvents={events}
       initialStories={stories}
       initialFxRates={fxRates}
+      initialDateFrom={dateFrom}
+      initialDateTo={dateTo}
     />
   );
 }

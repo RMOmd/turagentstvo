@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Compass, Lock, Mail, ArrowRight } from 'lucide-react';
 
@@ -103,9 +104,9 @@ export default function AdminLoginClient() {
         </form>
 
         <div className="pt-2 border-t border-white/10 flex items-center justify-between text-[11px] text-white/50">
-          <a href="/" className="hover:text-white transition-colors">
+          <Link href="/" className="hover:text-white transition-colors">
             ← На витрину сайта
-          </a>
+          </Link>
           <span>scrypt · HttpOnly Session</span>
         </div>
       </div>
