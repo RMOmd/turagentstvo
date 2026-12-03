@@ -47,3 +47,8 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# uploads & python cache
+/public/uploads/
+__pycache__/
+*.pyc
