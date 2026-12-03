@@ -3,6 +3,10 @@ import { connection } from 'next/server';
 import { getAllCountries, searchHotels } from '@/lib/hotels-repo';
 import { searchCityEvents } from '@/lib/events-repo';
 import { getPublicStories } from '@/lib/stories-repo';
+import {
+  getPublicStoriesOverview,
+  getStoriesModuleSettings,
+} from '@/lib/stories-v2-repo';
 import { getFxRatesSnapshot } from '@/lib/fx';
 import TravelWorkspace from '@/components/travel/TravelWorkspace';
 
@@ -24,6 +28,8 @@ async function LiveTravelWorkspace() {
   });
   const events = searchCityEvents({ date_from: dateFrom, date_to: dateTo, limit: 150 });
   const stories = getPublicStories();
+  const storiesOverview = getPublicStoriesOverview();
+  const storySettings = getStoriesModuleSettings();
   const fxRates = getFxRatesSnapshot();
 
   return (
@@ -32,6 +38,11 @@ async function LiveTravelWorkspace() {
       initialHotels={hotels}
       initialEvents={events}
       initialStories={stories}
+      initialStoriesOverview={storiesOverview}
+      initialStoryPlayerConfig={{
+        default_photo_duration: storySettings.default_photo_duration,
+        video_completion_threshold: storySettings.video_completion_threshold,
+      }}
       initialFxRates={fxRates}
       initialDateFrom={dateFrom}
       initialDateTo={dateTo}

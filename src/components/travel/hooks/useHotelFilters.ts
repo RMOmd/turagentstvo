@@ -154,9 +154,7 @@ export function useHotelFilters({
     ]
   );
 
-  function applyStoryFilter(story: StoryRecord, activeSlideIdx: number) {
-    const activeSlide = story.slides[activeSlideIdx] ?? story.slides[0];
-    const f = activeSlide?.filter || story.filter || {};
+  function applySearchFilter(f: Partial<HotelSearchParams>) {
     const nextCountry = f.country ?? '';
     const nextTop9 = Boolean(f.min_score && f.min_score >= 9);
     const nextSea = Boolean(f.max_sea_distance_m && f.max_sea_distance_m <= 100);
@@ -176,8 +174,10 @@ export function useHotelFilters({
     setHeatedPoolFilter(nextHeated);
     setSortBy(nextSort);
     setSortDir(nextDir);
+    if (f.q !== undefined) setHotelQuery(f.q);
 
     fetchHotels({
+      q: f.q,
       country: nextCountry,
       min_score: nextTop9 ? 9.0 : undefined,
       max_sea_distance_m: nextSea ? 100 : undefined,
@@ -189,6 +189,11 @@ export function useHotelFilters({
       sort_dir: nextDir,
     });
     document.getElementById('hotels')?.scrollIntoView({ behavior: 'smooth' });
+  }
+
+  function applyStoryFilter(story: StoryRecord, activeSlideIdx: number) {
+    const activeSlide = story.slides[activeSlideIdx] ?? story.slides[0];
+    applySearchFilter(activeSlide?.filter || story.filter || {});
   }
 
   return {
@@ -244,6 +249,7 @@ export function useHotelFilters({
     heatedPoolFilter,
     setHeatedPoolFilter,
     fetchHotels,
+    applySearchFilter,
     applyStoryFilter,
   };
 }

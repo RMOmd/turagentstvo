@@ -1,9 +1,15 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Compass, MessageSquare, Search, Waves } from 'lucide-react';
 import type { CityEvent, CountryInfo, Hotel } from '@/types/travel';
 import type { StoryRecord } from '@/types/admin';
+import type {
+  CollectionRecord,
+  HighlightRecord,
+  PublicStoriesOverview,
+  StoryItemRecord,
+} from '@/types/stories';
 import type { AgentResponse } from '@/lib/agent/travel-agent';
 import {
   CURRENCY_META,
@@ -13,10 +19,20 @@ import {
 } from '@/lib/fx-constants';
 import { I18N, type Lang } from '@/lib/i18n';
 import type { ChatMessage, Currency } from '@/lib/travel-constants';
+import {
+  getOrCreateSessionId,
+  getOrCreateViewerId,
+  markLocalFeedStorySeen,
+  markLocalHighlightStorySeen,
+  readLocalSeenFeedStories,
+  readLocalSeenHighlights,
+  sendHighlightViewBeacon,
+  sendStoryEventBeacon,
+} from '@/lib/story-viewer-client';
 import { useHotelFilters } from './hooks/useHotelFilters';
 import { useHotelTranslations } from './hooks/useHotelTranslations';
 import StoriesBar from './StoriesBar';
-import StoryViewer from './StoryViewer';
+import StoryViewer, { type StoryPlaybackMode } from './StoryViewer';
 import { CountryRadarSection, HeroSearchConsole } from './SearchFilters';
 import HotelList from './HotelList';
 import CompareBar from './CompareBar';
@@ -29,6 +45,11 @@ interface Props {
   initialHotels: Hotel[];
   initialEvents?: CityEvent[];
   initialStories?: StoryRecord[];
+  initialStoriesOverview?: PublicStoriesOverview;
+  initialStoryPlayerConfig?: {
+    default_photo_duration: number;
+    video_completion_threshold: number;
+  };
   initialFxRates?: FxRatesSnapshot;
   initialDateFrom: string;
   initialDateTo: string;
@@ -41,16 +62,34 @@ const DEFAULT_CLIENT_FX: FxRatesSnapshot = {
 
 const PAGE_SIZE = 12;
 
+interface ActiveStorySession {
+  key: string;
+  mode: StoryPlaybackMode;
+  stories: StoryItemRecord[];
+  initialIndex: number;
+  highlight: HighlightRecord | null;
+  nextHighlight: HighlightRecord | null;
+  collection: CollectionRecord | null;
+  viewerId: string;
+  sessionId: string;
+}
+
 export default function TravelWorkspace({
   initialCountries,
   initialHotels,
   initialEvents = [],
-  initialStories = [],
+  initialStoriesOverview,
+  initialStoryPlayerConfig,
   initialFxRates,
   initialDateFrom,
   initialDateTo,
 }: Props) {
-  const [stories] = useState<StoryRecord[]>(initialStories);
+  const [storiesOverview, setStoriesOverview] = useState<PublicStoriesOverview>(
+    initialStoriesOverview ?? { active_feed: [], highlights: [], collections: [] }
+  );
+  const [playerConfig, setPlayerConfig] = useState(
+    initialStoryPlayerConfig ?? { default_photo_duration: 6, video_completion_threshold: 90 }
+  );
   const fxRates = initialFxRates ?? DEFAULT_CLIENT_FX;
   const [currency, setCurrency] = useState<Currency>('MDL');
   const [lang, setLang] = useState<Lang>('ru');
@@ -76,9 +115,159 @@ export default function TravelWorkspace({
   const [compareIds, setCompareIds] = useState<number[]>([]);
   const [bookingHotel, setBookingHotel] = useState<Hotel | null>(null);
 
-  const [activeStory, setActiveStory] = useState<StoryRecord | null>(null);
-  const [activeSlideIdx, setActiveSlideIdx] = useState(0);
-  const [viewedStoryIds, setViewedStoryIds] = useState<number[]>([]);
+  const [activeViewer, setActiveViewer] = useState<ActiveStorySession | null>(null);
+  const [seenFeedIds, setSeenFeedIds] = useState<number[]>([]);
+  const [seenHighlightMap, setSeenHighlightMap] = useState<Record<number, number[]>>({});
+
+  useEffect(() => {
+    const vid = getOrCreateViewerId();
+    const sid = getOrCreateSessionId();
+
+    let cancelled = false;
+    fetch(`/api/stories/feed?viewerId=${encodeURIComponent(vid)}`)
+      .then((res) => res.json())
+      .then(
+        (
+          data: PublicStoriesOverview & {
+            player_config?: { default_photo_duration: number; video_completion_threshold: number };
+          }
+        ) => {
+          if (cancelled) return;
+          setSeenFeedIds(readLocalSeenFeedStories());
+          setSeenHighlightMap(readLocalSeenHighlights());
+          if (data?.highlights) {
+            setStoriesOverview({
+              active_feed: data.active_feed ?? [],
+              highlights: data.highlights ?? [],
+              collections: data.collections ?? [],
+            });
+          }
+          if (data?.player_config) {
+            setPlayerConfig(data.player_config);
+          }
+          if ((data?.highlights?.length ?? 0) > 0 || (data?.active_feed?.length ?? 0) > 0) {
+            sendStoryEventBeacon({
+              eventType: 'highlights_impression',
+              viewerId: vid,
+              sessionId: sid,
+            });
+          }
+        }
+      )
+      .catch(() => undefined);
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleOpenFeedStory = useCallback((story: StoryItemRecord, index: number, feedList: StoryItemRecord[]) => {
+    const vid = getOrCreateViewerId();
+    const sid = getOrCreateSessionId();
+    setSeenFeedIds(markLocalFeedStorySeen(story.id));
+    setActiveViewer({
+      key: `feed-${story.id}-${Date.now()}`,
+      mode: 'feed',
+      stories: feedList,
+      initialIndex: index,
+      highlight: null,
+      nextHighlight: null,
+      collection: null,
+      viewerId: vid,
+      sessionId: sid,
+    });
+    sendStoryEventBeacon({ eventType: 'story_open', viewerId: vid, sessionId: sid, storyId: story.id });
+  }, []);
+
+  const handleOpenHighlight = useCallback(
+    async (hl: HighlightRecord) => {
+      const vid = getOrCreateViewerId();
+      const sid = getOrCreateSessionId();
+      sendStoryEventBeacon({ eventType: 'highlight_open', viewerId: vid, sessionId: sid, highlightId: hl.id });
+
+      const res = await fetch(`/api/highlights/${hl.id}/stories?viewerId=${encodeURIComponent(vid)}`).catch(() => null);
+      const data = res ? ((await res.json().catch(() => null)) as { stories?: StoryItemRecord[] } | null) : null;
+      const storiesList = data?.stories ?? [];
+      if (storiesList.length === 0) return;
+
+      const hIdx = storiesOverview.highlights.findIndex((item) => item.id === hl.id);
+      const nextHighlight =
+        hIdx >= 0 && hIdx + 1 < storiesOverview.highlights.length
+          ? storiesOverview.highlights[hIdx + 1]
+          : null;
+
+      // Открываем с первой непросмотренной истории внутри подборки, если уже частично смотрели
+      const localSeen = new Set(seenHighlightMap[hl.id] ?? []);
+      const firstUnseenIdx = storiesList.findIndex((s) => !localSeen.has(s.id));
+
+      setActiveViewer({
+        key: `hl-${hl.id}-${Date.now()}`,
+        mode: 'highlight',
+        stories: storiesList,
+        initialIndex: firstUnseenIdx >= 0 ? firstUnseenIdx : 0,
+        highlight: hl,
+        nextHighlight,
+        collection: null,
+        viewerId: vid,
+        sessionId: sid,
+      });
+    },
+    [storiesOverview.highlights, seenHighlightMap]
+  );
+
+  const handleOpenCollection = useCallback(async (col: CollectionRecord) => {
+    const vid = getOrCreateViewerId();
+    const sid = getOrCreateSessionId();
+    sendStoryEventBeacon({ eventType: 'collection_open', viewerId: vid, sessionId: sid, collectionId: col.id });
+
+    const res = await fetch(`/api/collections/${col.id}/stories`).catch(() => null);
+    const data = res ? ((await res.json().catch(() => null)) as { stories?: StoryItemRecord[] } | null) : null;
+    const storiesList = data?.stories ?? [];
+    if (storiesList.length === 0) return;
+
+    setActiveViewer({
+      key: `col-${col.id}-${Date.now()}`,
+      mode: 'collection',
+      stories: storiesList,
+      initialIndex: 0,
+      highlight: null,
+      nextHighlight: null,
+      collection: col,
+      viewerId: vid,
+      sessionId: sid,
+    });
+  }, []);
+
+  const handleStorySeenInPlayer = useCallback((storyId: number, highlightId?: number | null) => {
+    const vid = getOrCreateViewerId();
+    setSeenFeedIds(markLocalFeedStorySeen(storyId));
+    if (highlightId) {
+      const nextMap = markLocalHighlightStorySeen(highlightId, storyId);
+      setSeenHighlightMap(nextMap);
+      sendHighlightViewBeacon({
+        highlightId,
+        viewerId: vid,
+        seenStoryIds: nextMap[highlightId] ?? [storyId],
+        lastSeenStoryId: storyId,
+      });
+    }
+  }, []);
+
+  const resolveLinkedHotel = useCallback(
+    async (hotelId: number): Promise<Hotel | null> => {
+      const inMem = filters.hotels.find((h) => h.id === hotelId) || initialHotels.find((h) => h.id === hotelId);
+      if (inMem) return inMem;
+      try {
+        const res = await fetch(`/api/hotels/${hotelId}`);
+        if (!res.ok) return null;
+        const data = (await res.json()) as { hotel?: Hotel };
+        return data.hotel ?? null;
+      } catch {
+        return null;
+      }
+    },
+    [filters.hotels, initialHotels]
+  );
 
   const [chatOpen, setChatOpen] = useState(false);
   const [chatLoading, setChatLoading] = useState(false);
@@ -240,14 +429,15 @@ export default function TravelWorkspace({
       </header>
 
       <StoriesBar
-        stories={stories}
+        activeFeed={storiesOverview.active_feed}
+        highlights={storiesOverview.highlights}
+        collections={storiesOverview.collections}
         lang={lang}
-        viewedStoryIds={viewedStoryIds}
-        onOpenStory={(story) => {
-          setViewedStoryIds((prev) => (prev.includes(story.id) ? prev : [...prev, story.id]));
-          setActiveSlideIdx(0);
-          setActiveStory(story);
-        }}
+        seenFeedIds={seenFeedIds}
+        seenHighlightMap={seenHighlightMap}
+        onOpenFeedStory={handleOpenFeedStory}
+        onOpenHighlight={handleOpenHighlight}
+        onOpenCollection={handleOpenCollection}
       />
 
       <HeroSearchConsole lang={lang} formatPrice={formatPrice} {...filters} />
@@ -386,24 +576,91 @@ export default function TravelWorkspace({
         />
       )}
 
-      {activeStory && (
+      {activeViewer && (
         <StoryViewer
-          story={activeStory}
-          stories={stories}
-          activeSlideIdx={activeSlideIdx}
+          key={activeViewer.key}
+          mode={activeViewer.mode}
+          stories={activeViewer.stories}
+          initialIndex={activeViewer.initialIndex}
+          highlight={activeViewer.highlight}
+          nextHighlight={activeViewer.nextHighlight}
+          collection={activeViewer.collection}
+          playerConfig={playerConfig}
           lang={lang}
-          onChangeSlide={setActiveSlideIdx}
-          onSelectStory={(nextStory, slideIdx) => {
-            setViewedStoryIds((prev) => (prev.includes(nextStory.id) ? prev : [...prev, nextStory.id]));
-            setActiveStory(nextStory);
-            setActiveSlideIdx(slideIdx);
+          viewerId={activeViewer.viewerId}
+          sessionId={activeViewer.sessionId}
+          onStorySeen={handleStorySeenInPlayer}
+          onSelectNextHighlight={(nextHl) => {
+            handleOpenHighlight(nextHl);
           }}
-          onApplyFilter={(story, slideIdx) => {
-            setViewedStoryIds((prev) => (prev.includes(story.id) ? prev : [...prev, story.id]));
-            setActiveStory(null);
-            filters.applyStoryFilter(story, slideIdx);
+          onCtaAction={async (story) => {
+            const vid = getOrCreateViewerId();
+            const sid = getOrCreateSessionId();
+            setActiveViewer(null);
+
+            if (story.cta_type === 'external_url' && story.cta_url) {
+              window.open(story.cta_url, '_blank', 'noopener,noreferrer');
+              return;
+            }
+
+            if ((story.cta_type === 'hotel' || story.cta_type === 'booking') && story.hotel_id) {
+              const target = await resolveLinkedHotel(story.hotel_id);
+              if (target) {
+                sendStoryEventBeacon({
+                  eventType: 'hotel_open',
+                  viewerId: vid,
+                  sessionId: sid,
+                  storyId: story.id,
+                  metadata: { hotel_id: target.id },
+                });
+                if (story.cta_type === 'booking') setBookingHotel(target);
+                else setDetailHotel(target);
+                return;
+              }
+            }
+
+            if (story.cta_type === 'contact_manager') {
+              setChatOpen(true);
+              sendChat(story.title[lang] || story.title.ru);
+              return;
+            }
+
+            if (story.cta_type === 'promotion' || story.cta_type === 'get_offer') {
+              sendStoryEventBeacon({
+                eventType: 'promotion_open',
+                viewerId: vid,
+                sessionId: sid,
+                storyId: story.id,
+              });
+              if (story.hotel_id) {
+                const target = await resolveLinkedHotel(story.hotel_id);
+                if (target) {
+                  setBookingHotel(target);
+                  return;
+                }
+              }
+            }
+
+            if (story.cta_type === 'destination' || story.country_code) {
+              sendStoryEventBeacon({
+                eventType: 'destination_open',
+                viewerId: vid,
+                sessionId: sid,
+                storyId: story.id,
+                metadata: { country_code: story.country_code },
+              });
+            }
+
+            const matchedCountry = story.country_code
+              ? initialCountries.find((c) => c.code === story.country_code)?.name
+              : undefined;
+            filters.applySearchFilter({
+              ...story.filter,
+              country: story.filter?.country || matchedCountry || '',
+              q: story.filter?.q || story.resort_city || undefined,
+            });
           }}
-          onClose={() => setActiveStory(null)}
+          onClose={() => setActiveViewer(null)}
         />
       )}
     </div>
