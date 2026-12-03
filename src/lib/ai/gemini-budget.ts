@@ -1,4 +1,9 @@
-import { DEFAULT_FX_RATES, DEFAULT_FX_UPDATED_AT, getFxRatesSnapshot } from '@/lib/fx';
+import {
+  DEFAULT_FX_RATES,
+  DEFAULT_FX_UPDATED_AT,
+  getFxRatesSnapshot,
+  type FxRatesSnapshot,
+} from '@/lib/fx';
 import type { ChatCurrency, ExtendedCurrency } from './gemini-types';
 
 /**
@@ -90,8 +95,10 @@ export function normalizeCurrencyCode(raw?: string | null): ExtendedCurrency | n
  * Конвертирует пользовательский бюджет в внутренний порог max_price_night_rub (цена за весь номер/тур в сутки),
  * учитывая валюту, период (сутки vs весь тур) и состав гостей (общий бюджет vs на человека).
  */
-export function convertBudgetToMaxRubPerNight(input: BudgetConversionInput): BudgetConversionResult {
-  const fx = getFxRatesSnapshot();
+export async function convertBudgetToMaxRubPerNight(
+  input: BudgetConversionInput
+): Promise<BudgetConversionResult> {
+  const fx = await getFxRatesSnapshot();
   const effectiveNights = Math.max(1, Math.min(60, Math.round(input.nights ?? 7)));
   const adults = Math.max(1, Math.min(12, Math.round(input.adults ?? 2)));
   const children = Math.max(0, Math.min(10, Math.round(input.children ?? 0)));
@@ -169,9 +176,12 @@ export function convertBudgetToMaxRubPerNight(input: BudgetConversionInput): Bud
   };
 }
 
-export function formatRubAmount(rub: number, currency: ExtendedCurrency): string {
-  const fx = getFxRatesSnapshot();
-  const rate = fx.rates[currency] ?? FX_CONFIG.rates_from_rub[currency];
+export function formatRubAmount(
+  rub: number,
+  currency: ExtendedCurrency,
+  fx?: FxRatesSnapshot
+): string {
+  const rate = fx?.rates[currency] ?? FX_CONFIG.rates_from_rub[currency];
   const val = Math.round(rub * rate).toLocaleString('ru-RU');
   if (currency === 'USD') return `$${val}`;
   if (currency === 'EUR') return `€${val}`;

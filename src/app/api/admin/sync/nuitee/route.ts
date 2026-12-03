@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAdminApi } from '@/lib/admin/auth';
 import { getNuiteeConfig, pingNuiteeMcp, syncHotelsFromNuitee } from '@/lib/nuitee/client';
-import { getDb } from '@/lib/db';
+import { getAppDb } from '@/lib/db';
 
 export async function GET() {
   const auth = await requireAdminApi();
@@ -9,15 +9,13 @@ export async function GET() {
 
   const cfg = getNuiteeConfig();
   const mcp = await pingNuiteeMcp();
-  const db = getDb();
-  const counts = db
-    .prepare(
-      `SELECT
-         (SELECT COUNT(*) FROM hotels WHERE is_closed IS NULL OR is_closed = 0) as active_hotels,
-         (SELECT COUNT(*) FROM hotels WHERE nuitee_hotel_id IS NOT NULL) as nuitee_hotels,
-         (SELECT COUNT(*) FROM city_events) as city_events`
-    )
-    .get() as { active_hotels: number; nuitee_hotels: number; city_events: number };
+  const db = await getAppDb();
+  const counts = await db.get<{ active_hotels: number; nuitee_hotels: number; city_events: number }>(
+    `SELECT
+       (SELECT COUNT(*) FROM hotels WHERE is_closed IS NULL OR is_closed = 0) as active_hotels,
+       (SELECT COUNT(*) FROM hotels WHERE nuitee_hotel_id IS NOT NULL) as nuitee_hotels,
+       (SELECT COUNT(*) FROM city_events) as city_events`
+  );
 
   return NextResponse.json({
     nuitee_api_configured: Boolean(cfg.apiKey),

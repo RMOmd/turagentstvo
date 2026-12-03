@@ -14,7 +14,7 @@ export async function GET(
   const viewerId =
     validateViewerId(req.nextUrl.searchParams.get('viewerId')) ??
     validateViewerId(req.headers.get('x-viewer-id'));
-  const data = getHighlightV2ById(highlightId, { forPublic: true, viewerId });
+  const data = await getHighlightV2ById(highlightId, { forPublic: true, viewerId });
   if (!data) {
     return NextResponse.json({ error: 'Highlight not found' }, { status: 404 });
   }

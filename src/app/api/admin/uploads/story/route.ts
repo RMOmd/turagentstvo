@@ -34,7 +34,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const settings = getStoriesModuleSettings();
+  const settings = await getStoriesModuleSettings();
   const maxBytes =
     detected.mediaType === 'video' ? settings.max_video_mb * 1024 * 1024 : MAX_IMAGE_BYTES;
 
@@ -83,7 +83,7 @@ export async function POST(req: NextRequest) {
   const altRo = typeof formData?.get('alt_ro') === 'string' ? String(formData.get('alt_ro')) : '';
   const altEn = typeof formData?.get('alt_en') === 'string' ? String(formData.get('alt_en')) : '';
 
-  const media = registerStoryMedia(
+  const media = await registerStoryMedia(
     {
       storage_key: `stories/${fileName}`,
       media_url: `/uploads/stories/${fileName}`,

@@ -10,8 +10,10 @@ export async function GET(req: NextRequest) {
   const viewerId =
     validateViewerId(req.nextUrl.searchParams.get('viewerId')) ??
     validateViewerId(req.headers.get('x-viewer-id'));
-  const overview = getPublicStoriesOverview(viewerId);
-  const settings = getStoriesModuleSettings();
+  const [overview, settings] = await Promise.all([
+    getPublicStoriesOverview(viewerId),
+    getStoriesModuleSettings(),
+  ]);
 
   return NextResponse.json(
     {

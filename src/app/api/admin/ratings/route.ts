@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
 import { requireAdminApi } from '@/lib/admin/auth';
-import { getDb } from '@/lib/db';
+import { getAppDb } from '@/lib/db';
 import { GOOGLE_MAPS_HOSTS, safeHttpsUrl, TRIPADVISOR_HOSTS } from '@/lib/safe-url';
 
 const execFileAsync = promisify(execFile);
@@ -183,7 +183,7 @@ export async function GET(req: NextRequest) {
   const auth = await requireAdminApi();
   if (auth.error) return auth.error;
 
-  const db = getDb();
+  const db = await getAppDb();
   const { searchParams } = new URL(req.url);
   const country = searchParams.get('country')?.trim() || '';
   const q = searchParams.get('q')?.trim() || '';
@@ -200,7 +200,7 @@ export async function GET(req: NextRequest) {
     params.push(country);
   }
   if (q) {
-    where.push('(LOWER(h.name) LIKE ? OR LOWER(h.city) LIKE ?)');
+    where.push('(LOWER(h.name) LIKE LOWER(?) OR LOWER(h.city) LIKE LOWER(?))');
     params.push(`%${q.toLowerCase()}%`, `%${q.toLowerCase()}%`);
   }
   if (filterStatus === 'unrated') {
@@ -219,50 +219,43 @@ export async function GET(req: NextRequest) {
 
   const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
 
-  const totalRow = db
-    .prepare(`SELECT COUNT(*) as c FROM hotels h ${whereSql}`)
-    .get(...params) as { c: number };
+  const totalRow = await db.get<{ c: number }>(`SELECT COUNT(*) as c FROM hotels h ${whereSql}`, params);
 
-  const rows = db
-    .prepare(
-      `SELECT h.id, h.name, h.country, h.city, h.stars, h.needs_rescore, h.is_closed, h.closed_reason,
-              h.status, h.data_quality,
-              h.overall_score, h.tophotels_score, h.tripadvisor_score, h.google_score, h.total_reviews,
-              (SELECT hotel_external_id FROM hotel_source_sync s WHERE s.hotel_id = h.id AND s.source = 'tophotels' LIMIT 1) as tophotels_id,
-              (SELECT COALESCE(source_url, CASE WHEN hotel_external_id LIKE 'al%' THEN 'https://tophotels.ru/hotel/' || hotel_external_id ELSE NULL END) FROM hotel_source_sync s WHERE s.hotel_id = h.id AND s.source = 'tophotels' LIMIT 1) as tophotels_url,
-              (SELECT COALESCE(source_url, CASE WHEN hotel_external_id LIKE 'http%' THEN hotel_external_id ELSE NULL END) FROM hotel_source_sync s WHERE s.hotel_id = h.id AND s.source = 'tripadvisor' LIMIT 1) as tripadvisor_url,
-              (SELECT COALESCE(source_url, CASE WHEN hotel_external_id LIKE 'http%' THEN hotel_external_id ELSE NULL END) FROM hotel_source_sync s WHERE s.hotel_id = h.id AND s.source = 'google' LIMIT 1) as google_url,
-              (SELECT reviews_count FROM hotel_ratings_history hr WHERE hr.hotel_id = h.id AND hr.source = 'tophotels' AND hr.status = 'ok' ORDER BY hr.id DESC LIMIT 1) as tophotels_reviews,
-              (SELECT reviews_count FROM hotel_ratings_history hr WHERE hr.hotel_id = h.id AND hr.source = 'tripadvisor' AND hr.status = 'ok' ORDER BY hr.id DESC LIMIT 1) as tripadvisor_reviews,
-              (SELECT reviews_count FROM hotel_ratings_history hr WHERE hr.hotel_id = h.id AND hr.source = 'google' AND hr.status = 'ok' ORDER BY hr.id DESC LIMIT 1) as google_reviews
-       FROM hotels h
-       ${whereSql}
-       ORDER BY h.stars DESC, h.overall_score DESC, h.id ASC
-       LIMIT ? OFFSET ?`,
-    )
-    .all(...params, limit, offset);
+  const rows = await db.query(
+    `SELECT h.id, h.name, h.country, h.city, h.stars, h.needs_rescore, h.is_closed, h.closed_reason,
+            h.status, h.data_quality,
+            h.overall_score, h.tophotels_score, h.tripadvisor_score, h.google_score, h.total_reviews,
+            (SELECT hotel_external_id FROM hotel_source_sync s WHERE s.hotel_id = h.id AND s.source = 'tophotels' LIMIT 1) as tophotels_id,
+            (SELECT COALESCE(source_url, CASE WHEN hotel_external_id LIKE 'al%' THEN 'https://tophotels.ru/hotel/' || hotel_external_id ELSE NULL END) FROM hotel_source_sync s WHERE s.hotel_id = h.id AND s.source = 'tophotels' LIMIT 1) as tophotels_url,
+            (SELECT COALESCE(source_url, CASE WHEN hotel_external_id LIKE 'http%' THEN hotel_external_id ELSE NULL END) FROM hotel_source_sync s WHERE s.hotel_id = h.id AND s.source = 'tripadvisor' LIMIT 1) as tripadvisor_url,
+            (SELECT COALESCE(source_url, CASE WHEN hotel_external_id LIKE 'http%' THEN hotel_external_id ELSE NULL END) FROM hotel_source_sync s WHERE s.hotel_id = h.id AND s.source = 'google' LIMIT 1) as google_url,
+            (SELECT reviews_count FROM hotel_ratings_history hr WHERE hr.hotel_id = h.id AND hr.source = 'tophotels' AND hr.status = 'ok' ORDER BY hr.id DESC LIMIT 1) as tophotels_reviews,
+            (SELECT reviews_count FROM hotel_ratings_history hr WHERE hr.hotel_id = h.id AND hr.source = 'tripadvisor' AND hr.status = 'ok' ORDER BY hr.id DESC LIMIT 1) as tripadvisor_reviews,
+            (SELECT reviews_count FROM hotel_ratings_history hr WHERE hr.hotel_id = h.id AND hr.source = 'google' AND hr.status = 'ok' ORDER BY hr.id DESC LIMIT 1) as google_reviews
+     FROM hotels h
+     ${whereSql}
+     ORDER BY h.stars DESC, h.overall_score DESC, h.id ASC
+     LIMIT ? OFFSET ?`,
+    [...params, limit, offset],
+  );
 
-  const countries = db
-    .prepare('SELECT DISTINCT country FROM hotels ORDER BY country ASC')
-    .all() as Array<{ country: string }>;
+  const countries = await db.query<{ country: string }>('SELECT DISTINCT country FROM hotels ORDER BY country ASC');
 
-  const stats = db
-    .prepare(
-      `SELECT 
-         COUNT(*) as total,
-         SUM(CASE WHEN needs_rescore = 1 OR (google_score IS NULL AND tripadvisor_score IS NULL AND tophotels_score IS NULL) THEN 1 ELSE 0 END) as unrated,
-         SUM(CASE WHEN (google_score IS NOT NULL OR tripadvisor_score IS NOT NULL OR tophotels_score IS NOT NULL) AND needs_rescore = 0 THEN 1 ELSE 0 END) as verified,
-         SUM(CASE WHEN status = 'draft' THEN 1 ELSE 0 END) as drafts
-       FROM hotels
-       WHERE (is_closed IS NULL OR is_closed = 0)`,
-    )
-    .get() as { total: number; unrated: number; verified: number; drafts: number };
+  const stats = await db.get<{ total: number; unrated: number; verified: number; drafts: number }>(
+    `SELECT 
+       COUNT(*) as total,
+       SUM(CASE WHEN needs_rescore = 1 OR (google_score IS NULL AND tripadvisor_score IS NULL AND tophotels_score IS NULL) THEN 1 ELSE 0 END) as unrated,
+       SUM(CASE WHEN (google_score IS NOT NULL OR tripadvisor_score IS NOT NULL OR tophotels_score IS NOT NULL) AND needs_rescore = 0 THEN 1 ELSE 0 END) as verified,
+       SUM(CASE WHEN status = 'draft' THEN 1 ELSE 0 END) as drafts
+     FROM hotels
+     WHERE (is_closed IS NULL OR is_closed = 0)`,
+  );
 
   return NextResponse.json({
-    total: totalRow.c,
+    total: totalRow?.c ?? 0,
     hotels: rows,
     countries: countries.map((c) => c.country),
-    stats,
+    stats: stats ?? { total: 0, unrated: 0, verified: 0, drafts: 0 },
   });
 }
 
@@ -289,64 +282,56 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Invalid hotelId' }, { status: 400 });
     }
 
-    const db = getDb();
+    const db = await getAppDb();
     const now = new Date().toISOString();
 
     if (body.action === 'toggle_rescore') {
-      const current = db.prepare('SELECT needs_rescore FROM hotels WHERE id = ?').get(hotelId) as
-        | { needs_rescore: number }
-        | undefined;
+      const current = await db.get<{ needs_rescore: number }>('SELECT needs_rescore FROM hotels WHERE id = ?', [hotelId]);
       if (!current) return NextResponse.json({ error: 'Hotel not found' }, { status: 404 });
       const nextVal = current.needs_rescore === 1 ? 0 : 1;
-      db.prepare('UPDATE hotels SET needs_rescore = ?, updated_at = ? WHERE id = ?').run(nextVal, now, hotelId);
+      await db.run('UPDATE hotels SET needs_rescore = ?, updated_at = ? WHERE id = ?', [nextVal, now, hotelId]);
       return NextResponse.json({ ok: true, hotelId, needs_rescore: nextVal });
     }
 
     if (body.action === 'set_rescore') {
       const nextVal = body.needs_rescore ? 1 : 0;
-      db.prepare('UPDATE hotels SET needs_rescore = ?, updated_at = ? WHERE id = ?').run(nextVal, now, hotelId);
+      await db.run('UPDATE hotels SET needs_rescore = ?, updated_at = ? WHERE id = ?', [nextVal, now, hotelId]);
       return NextResponse.json({ ok: true, hotelId, needs_rescore: nextVal });
     }
 
     if (body.action === 'toggle_closed') {
-      const current = db.prepare('SELECT is_closed FROM hotels WHERE id = ?').get(hotelId) as
-        | { is_closed: number }
-        | undefined;
+      const current = await db.get<{ is_closed: number }>('SELECT is_closed FROM hotels WHERE id = ?', [hotelId]);
       if (!current) return NextResponse.json({ error: 'Hotel not found' }, { status: 404 });
       const nextVal = current.is_closed === 1 ? 0 : 1;
       const nextReason = nextVal === 1 ? 'permanently_closed' : null;
-      db.prepare('UPDATE hotels SET is_closed = ?, closed_reason = ?, updated_at = ? WHERE id = ?').run(
+      await db.run('UPDATE hotels SET is_closed = ?, closed_reason = ?, updated_at = ? WHERE id = ?', [
         nextVal,
         nextReason,
         now,
         hotelId,
-      );
+      ]);
       return NextResponse.json({ ok: true, hotelId, is_closed: nextVal, closed_reason: nextReason });
     }
 
     if (body.action === 'toggle_status') {
-      const current = db.prepare('SELECT status FROM hotels WHERE id = ?').get(hotelId) as
-        | { status?: string | null }
-        | undefined;
+      const current = await db.get<{ status?: string | null }>('SELECT status FROM hotels WHERE id = ?', [hotelId]);
       if (!current) return NextResponse.json({ error: 'Hotel not found' }, { status: 404 });
       const nextStatus = current.status === 'draft' ? 'published' : 'draft';
-      db.prepare('UPDATE hotels SET status = ?, updated_at = ? WHERE id = ?').run(nextStatus, now, hotelId);
+      await db.run('UPDATE hotels SET status = ?, updated_at = ? WHERE id = ?', [nextStatus, now, hotelId]);
       return NextResponse.json({ ok: true, hotelId, status: nextStatus });
     }
 
-    const hotel = db
-      .prepare('SELECT id, tophotels_score, tripadvisor_score, google_score, overall_score, total_reviews, needs_rescore FROM hotels WHERE id = ?')
-      .get(hotelId) as
-      | {
-          id: number;
-          tophotels_score: number | null;
-          tripadvisor_score: number | null;
-          google_score: number | null;
-          overall_score: number;
-          total_reviews: number;
-          needs_rescore: number;
-        }
-      | undefined;
+    const hotel = await db.get<{
+      id: number;
+      tophotels_score: number | null;
+      tripadvisor_score: number | null;
+      google_score: number | null;
+      overall_score: number;
+      total_reviews: number;
+      needs_rescore: number;
+    }>('SELECT id, tophotels_score, tripadvisor_score, google_score, overall_score, total_reviews, needs_rescore FROM hotels WHERE id = ?', [
+      hotelId,
+    ]);
 
     if (!hotel) {
       return NextResponse.json({ error: 'Hotel not found' }, { status: 404 });
@@ -382,18 +367,39 @@ export async function POST(req: NextRequest) {
     let thReviews = 0;
     let parsedTopHotels: { score5: number | null; score10: number | null; reviewsCount: number; extId: string; url: string } | null = null;
 
-    const upsertSync = db.prepare(`
-      INSERT INTO hotel_source_sync (hotel_id, source, hotel_external_id, source_url, last_synced_at)
-      VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT(hotel_id, source) DO UPDATE SET
-        hotel_external_id = excluded.hotel_external_id,
-        source_url = COALESCE(excluded.source_url, hotel_source_sync.source_url),
-        last_synced_at = excluded.last_synced_at
-    `);
-    const insertHist = db.prepare(`
-      INSERT INTO hotel_ratings_history (hotel_id, source, score, reviews_count, source_url, status, error_message, checked_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `);
+    const upsertSync = async (
+      targetHotelId: number,
+      source: string,
+      extId: string,
+      sourceUrl: string | null,
+      syncedAt: string,
+    ) => {
+      await db.run(
+        `INSERT INTO hotel_source_sync (hotel_id, source, hotel_external_id, source_url, last_synced_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(hotel_id, source) DO UPDATE SET
+           hotel_external_id = excluded.hotel_external_id,
+           source_url = COALESCE(excluded.source_url, hotel_source_sync.source_url),
+           last_synced_at = excluded.last_synced_at`,
+        [targetHotelId, source, extId, sourceUrl, syncedAt],
+      );
+    };
+    const insertHist = async (
+      targetHotelId: number,
+      source: string,
+      score: number | null,
+      reviewsCount: number,
+      sourceUrl: string | null,
+      status: string,
+      errorMessage: string | null,
+      checkedAt: string,
+    ) => {
+      await db.run(
+        `INSERT INTO hotel_ratings_history (hotel_id, source, score, reviews_count, source_url, status, error_message, checked_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [targetHotelId, source, score, reviewsCount, sourceUrl, status, errorMessage, checkedAt],
+      );
+    };
 
     if (body.tophotelsUrlOrId?.trim()) {
       const extId = extractTopHotelsId(body.tophotelsUrlOrId);
@@ -409,8 +415,8 @@ export async function POST(req: NextRequest) {
       }
       thReviews = parsed.reviewsCount;
       parsedTopHotels = { ...parsed, extId };
-      upsertSync.run(hotelId, 'tophotels', extId, parsed.url, now);
-      insertHist.run(
+      await upsertSync(hotelId, 'tophotels', extId, parsed.url, now);
+      await insertHist(
         hotelId,
         'tophotels',
         parsed.score5,
@@ -423,7 +429,7 @@ export async function POST(req: NextRequest) {
     }
 
     if (taUrl) {
-      upsertSync.run(hotelId, 'tripadvisor', taUrl, taUrl, now);
+      await upsertSync(hotelId, 'tripadvisor', taUrl, taUrl, now);
     }
 
     let taScore10 = hotel.tripadvisor_score;
@@ -435,22 +441,22 @@ export async function POST(req: NextRequest) {
       }
       taScore10 = raw <= 5 ? Math.round(raw * 2 * 10) / 10 : Math.round(raw * 10) / 10;
       taReviews = Math.max(0, parseInt(String(body.tripadvisorReviews || 0), 10) || 0);
-      insertHist.run(hotelId, 'tripadvisor', raw <= 5 ? raw : raw / 2, taReviews, taUrl, 'ok', null, now);
+      await insertHist(hotelId, 'tripadvisor', raw <= 5 ? raw : raw / 2, taReviews, taUrl, 'ok', null, now);
     } else if (taUrl) {
       const parsedTa = await parseTripAdvisorUrl(taUrl);
       if (parsedTa.score5 != null) {
         taScore10 = Math.round(parsedTa.score5 * 2 * 10) / 10;
         taReviews = parsedTa.reviewsCount;
-        insertHist.run(hotelId, 'tripadvisor', parsedTa.score5, taReviews, taUrl, 'ok', null, now);
+        await insertHist(hotelId, 'tripadvisor', parsedTa.score5, taReviews, taUrl, 'ok', null, now);
       } else if (parsedTa.parseFailed) {
         const errMsg = parsedTa.error || 'Не удалось распознать рейтинг TripAdvisor';
-        insertHist.run(hotelId, 'tripadvisor', null, 0, taUrl, 'parse_failed', errMsg, now);
+        await insertHist(hotelId, 'tripadvisor', null, 0, taUrl, 'parse_failed', errMsg, now);
         parseErrors.push({ source: 'tripadvisor', status: 'parse_failed', error: errMsg });
       }
     }
 
     if (gUrl) {
-      upsertSync.run(hotelId, 'google', gUrl, gUrl, now);
+      await upsertSync(hotelId, 'google', gUrl, gUrl, now);
     }
 
     let gScore10 = hotel.google_score;
@@ -462,7 +468,7 @@ export async function POST(req: NextRequest) {
       }
       gScore10 = raw <= 5 ? Math.round(raw * 2 * 10) / 10 : Math.round(raw * 10) / 10;
       gReviews = Math.max(0, parseInt(String(body.googleReviews || 0), 10) || 0);
-      insertHist.run(hotelId, 'google', raw <= 5 ? raw : raw / 2, gReviews, gUrl, 'ok', null, now);
+      await insertHist(hotelId, 'google', raw <= 5 ? raw : raw / 2, gReviews, gUrl, 'ok', null, now);
     } else if (gUrl) {
       const parsedG = await parseGoogleMapsUrl(gUrl);
       if (parsedG.busy) {
@@ -477,22 +483,21 @@ export async function POST(req: NextRequest) {
       if (parsedG.score5 != null) {
         gScore10 = Math.round(parsedG.score5 * 2 * 10) / 10;
         gReviews = parsedG.reviewsCount;
-        insertHist.run(hotelId, 'google', parsedG.score5, gReviews, gUrl, 'ok', null, now);
+        await insertHist(hotelId, 'google', parsedG.score5, gReviews, gUrl, 'ok', null, now);
       } else if (parsedG.parseFailed) {
         const errMsg = parsedG.error || 'Не удалось запустить или распарсить Google Maps';
-        insertHist.run(hotelId, 'google', null, 0, gUrl, 'parse_failed', errMsg, now);
+        await insertHist(hotelId, 'google', null, 0, gUrl, 'parse_failed', errMsg, now);
         parseErrors.push({ source: 'google', status: 'parse_failed', error: errMsg });
       }
     }
 
     // Read latest stored counts for existing sources so weighted score stays accurate
-    const latestHist = db
-      .prepare(
-        `SELECT source, score, reviews_count FROM hotel_ratings_history
-         WHERE hotel_id = ? AND status = 'ok'
-         ORDER BY id DESC`,
-      )
-      .all(hotelId) as Array<{ source: string; score: number | null; reviews_count: number }>;
+    const latestHist = await db.query<{ source: string; score: number | null; reviews_count: number }>(
+      `SELECT source, score, reviews_count FROM hotel_ratings_history
+       WHERE hotel_id = ? AND status = 'ok'
+       ORDER BY id DESC`,
+      [hotelId],
+    );
 
     const latestBySource = new Map<string, { score: number | null; reviews: number }>();
     for (const row of latestHist) {
@@ -528,7 +533,7 @@ export async function POST(req: NextRequest) {
           ? 0
           : (hotel.needs_rescore ?? 1);
 
-    db.prepare(
+    await db.run(
       `UPDATE hotels SET
          tophotels_score = ?,
          tripadvisor_score = ?,
@@ -538,7 +543,8 @@ export async function POST(req: NextRequest) {
          needs_rescore = ?,
          updated_at = ?
        WHERE id = ?`,
-    ).run(thScore10, taScore10, gScore10, nextOverall, nextTotalReviews, nextNeedsRescore, now, hotelId);
+      [thScore10, taScore10, gScore10, nextOverall, nextTotalReviews, nextNeedsRescore, now, hotelId],
+    );
 
     return NextResponse.json({
       ok: true,

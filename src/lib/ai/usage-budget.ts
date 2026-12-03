@@ -1,4 +1,4 @@
-import { getDb } from '@/lib/db';
+import { getAppDb } from '@/lib/db';
 
 export interface DailyAiBudgetConfig {
   dailyRequestLimit: number;
@@ -28,72 +28,57 @@ function currentUtcDay(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-export function consumeDailyAiRequestBudget(): DailyBudgetCheckResult {
-  const db = getDb();
+export async function consumeDailyAiRequestBudget(): Promise<DailyBudgetCheckResult> {
+  const db = await getAppDb();
   const cfg = getDailyAiBudgetConfig();
   const day = currentUtcDay();
 
-  db.exec('BEGIN IMMEDIATE;');
-  try {
-    db.prepare('INSERT OR IGNORE INTO ai_usage (day, requests, model_calls) VALUES (?, 0, 0)').run(day);
-    const row = db
-      .prepare('SELECT requests, model_calls FROM ai_usage WHERE day = ?')
-      .get(day) as { requests: number; model_calls: number };
+  return db.transaction(async (tx) => {
+    await tx.run('INSERT INTO ai_usage (day, requests, model_calls) VALUES (?, 0, 0) ON CONFLICT (day) DO NOTHING', [
+      day,
+    ]);
+    const row = await tx.get<{ requests: number; model_calls: number }>(
+      'SELECT requests, model_calls FROM ai_usage WHERE day = ?',
+      [day]
+    );
 
     const requests = Number(row?.requests ?? 0);
     const modelCalls = Number(row?.model_calls ?? 0);
 
     if (requests >= cfg.dailyRequestLimit) {
-      db.exec('COMMIT;');
       return { allowed: false, reason: 'request_limit', requests, modelCalls };
     }
     if (modelCalls >= cfg.dailyModelCallLimit) {
-      db.exec('COMMIT;');
       return { allowed: false, reason: 'model_call_limit', requests, modelCalls };
     }
 
-    db.prepare('UPDATE ai_usage SET requests = requests + 1 WHERE day = ?').run(day);
-    db.exec('COMMIT;');
+    await tx.run('UPDATE ai_usage SET requests = requests + 1 WHERE day = ?', [day]);
     return { allowed: true, requests: requests + 1, modelCalls };
-  } catch (error) {
-    try {
-      db.exec('ROLLBACK;');
-    } catch {
-      // ignore
-    }
-    throw error;
-  }
+  });
 }
 
-export function consumeDailyModelCallBudget(): DailyBudgetCheckResult {
-  const db = getDb();
+export async function consumeDailyModelCallBudget(): Promise<DailyBudgetCheckResult> {
+  const db = await getAppDb();
   const cfg = getDailyAiBudgetConfig();
   const day = currentUtcDay();
 
-  db.exec('BEGIN IMMEDIATE;');
-  try {
-    db.prepare('INSERT OR IGNORE INTO ai_usage (day, requests, model_calls) VALUES (?, 0, 0)').run(day);
-    const row = db
-      .prepare('SELECT requests, model_calls FROM ai_usage WHERE day = ?')
-      .get(day) as { requests: number; model_calls: number };
+  return db.transaction(async (tx) => {
+    await tx.run('INSERT INTO ai_usage (day, requests, model_calls) VALUES (?, 0, 0) ON CONFLICT (day) DO NOTHING', [
+      day,
+    ]);
+    const row = await tx.get<{ requests: number; model_calls: number }>(
+      'SELECT requests, model_calls FROM ai_usage WHERE day = ?',
+      [day]
+    );
 
     const requests = Number(row?.requests ?? 0);
     const modelCalls = Number(row?.model_calls ?? 0);
 
     if (modelCalls >= cfg.dailyModelCallLimit) {
-      db.exec('COMMIT;');
       return { allowed: false, reason: 'model_call_limit', requests, modelCalls };
     }
 
-    db.prepare('UPDATE ai_usage SET model_calls = model_calls + 1 WHERE day = ?').run(day);
-    db.exec('COMMIT;');
+    await tx.run('UPDATE ai_usage SET model_calls = model_calls + 1 WHERE day = ?', [day]);
     return { allowed: true, requests, modelCalls: modelCalls + 1 };
-  } catch (error) {
-    try {
-      db.exec('ROLLBACK;');
-    } catch {
-      // ignore
-    }
-    throw error;
-  }
+  });
 }

@@ -1,4 +1,4 @@
-import { getDb } from '@/lib/db';
+import { getAppDb } from '@/lib/db';
 
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const MAX_ATTEMPTS_PER_IP = 10;
@@ -10,27 +10,29 @@ export interface LoginRateLimitStatus {
   retryAfterSec: number;
 }
 
-export function checkLoginRateLimit(ip: string, email: string, nowMs = Date.now()): LoginRateLimitStatus {
-  const db = getDb();
+export async function checkLoginRateLimit(
+  ip: string,
+  email: string,
+  nowMs = Date.now()
+): Promise<LoginRateLimitStatus> {
+  const db = await getAppDb();
   const windowStartIso = new Date(nowMs - LOGIN_WINDOW_MS).toISOString();
   const staleIso = new Date(nowMs - STALE_CUTOFF_MS).toISOString();
 
-  db.prepare('DELETE FROM admin_login_attempts WHERE attempted_at < ?').run(staleIso);
+  await db.run('DELETE FROM admin_login_attempts WHERE attempted_at < ?', [staleIso]);
 
   const ipKey = `ip:${ip}`;
   const emailKey = `email:${email.trim().toLowerCase()}`;
 
-  const ipStats = db
-    .prepare(
-      'SELECT COUNT(*) as cnt, MIN(attempted_at) as oldest FROM admin_login_attempts WHERE key = ? AND attempted_at >= ?'
-    )
-    .get(ipKey, windowStartIso) as { cnt: number; oldest: string | null };
+  const ipStats = await db.get<{ cnt: number; oldest: string | null }>(
+    'SELECT COUNT(*) as cnt, MIN(attempted_at) as oldest FROM admin_login_attempts WHERE key = ? AND attempted_at >= ?',
+    [ipKey, windowStartIso]
+  );
 
-  const emailStats = db
-    .prepare(
-      'SELECT COUNT(*) as cnt, MIN(attempted_at) as oldest FROM admin_login_attempts WHERE key = ? AND attempted_at >= ?'
-    )
-    .get(emailKey, windowStartIso) as { cnt: number; oldest: string | null };
+  const emailStats = await db.get<{ cnt: number; oldest: string | null }>(
+    'SELECT COUNT(*) as cnt, MIN(attempted_at) as oldest FROM admin_login_attempts WHERE key = ? AND attempted_at >= ?',
+    [emailKey, windowStartIso]
+  );
 
   const ipBlocked = Number(ipStats?.cnt ?? 0) >= MAX_ATTEMPTS_PER_IP;
   const emailBlocked = Number(emailStats?.cnt ?? 0) >= MAX_ATTEMPTS_PER_EMAIL;
@@ -54,15 +56,17 @@ export function checkLoginRateLimit(ip: string, email: string, nowMs = Date.now(
   return { blocked: true, retryAfterSec };
 }
 
-export function recordFailedLoginAttempt(ip: string, email: string, nowMs = Date.now()): void {
-  const db = getDb();
+export async function recordFailedLoginAttempt(ip: string, email: string, nowMs = Date.now()): Promise<void> {
+  const db = await getAppDb();
   const attemptedAt = new Date(nowMs).toISOString();
-  const stmt = db.prepare('INSERT INTO admin_login_attempts (key, attempted_at) VALUES (?, ?)');
-  stmt.run(`ip:${ip}`, attemptedAt);
-  stmt.run(`email:${email.trim().toLowerCase()}`, attemptedAt);
+  await db.run('INSERT INTO admin_login_attempts (key, attempted_at) VALUES (?, ?)', [`ip:${ip}`, attemptedAt]);
+  await db.run('INSERT INTO admin_login_attempts (key, attempted_at) VALUES (?, ?)', [
+    `email:${email.trim().toLowerCase()}`,
+    attemptedAt,
+  ]);
 }
 
-export function clearEmailLoginAttempts(email: string): void {
-  const db = getDb();
-  db.prepare('DELETE FROM admin_login_attempts WHERE key = ?').run(`email:${email.trim().toLowerCase()}`);
+export async function clearEmailLoginAttempts(email: string): Promise<void> {
+  const db = await getAppDb();
+  await db.run('DELETE FROM admin_login_attempts WHERE key = ?', [`email:${email.trim().toLowerCase()}`]);
 }

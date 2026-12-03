@@ -10,7 +10,7 @@ export async function GET() {
   const auth = await requireAdminApi();
   if (auth.error) return auth.error;
 
-  const settings = getStoriesModuleSettings();
+  const settings = await getStoriesModuleSettings();
   return NextResponse.json(
     { settings, role: auth.admin.role },
     { headers: { 'Cache-Control': 'no-store' } }
@@ -26,6 +26,6 @@ export async function PATCH(req: NextRequest) {
     return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
   }
 
-  const settings = updateStoriesModuleSettings(body);
+  const settings = await updateStoriesModuleSettings(body);
   return NextResponse.json({ settings }, { headers: { 'Cache-Control': 'no-store' } });
 }

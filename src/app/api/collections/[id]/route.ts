@@ -11,7 +11,7 @@ export async function GET(
   if (!Number.isInteger(collectionId) || collectionId <= 0) {
     return NextResponse.json({ error: 'Invalid collection ID' }, { status: 400 });
   }
-  const data = getCollectionV2ById(collectionId, { forPublic: true });
+  const data = await getCollectionV2ById(collectionId, { forPublic: true });
   if (!data) {
     return NextResponse.json({ error: 'Collection not found' }, { status: 404 });
   }

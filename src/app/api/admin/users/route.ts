@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getDb } from '@/lib/db';
+import { getAppDb } from '@/lib/db';
 import { hashPassword, listAdminUsers, mapAdminUser, MIN_ADMIN_PASSWORD_LENGTH, requireAdminApi } from '@/lib/admin/auth';
 import type { AdminRole } from '@/types/admin';
 
@@ -7,7 +7,8 @@ export async function GET() {
   const auth = await requireAdminApi({ requireSuperadmin: true });
   if (auth.error) return auth.error;
 
-  return NextResponse.json({ users: listAdminUsers() }, { headers: { 'Cache-Control': 'no-store' } });
+  const users = await listAdminUsers();
+  return NextResponse.json({ users }, { headers: { 'Cache-Control': 'no-store' } });
 }
 
 export async function POST(req: NextRequest) {
@@ -33,23 +34,23 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const db = getDb();
-  const existing = db.prepare('SELECT id FROM admin_users WHERE email = ?').get(email);
+  const db = await getAppDb();
+  const existing = await db.get('SELECT id FROM admin_users WHERE email = ?', [email]);
   if (existing) {
     return NextResponse.json({ error: 'Пользователь с таким email уже существует' }, { status: 409 });
   }
 
   const now = new Date().toISOString();
-  const res = db
-    .prepare(
-      `INSERT INTO admin_users (email, name, password_hash, role, is_active, created_at)
-       VALUES (?, ?, ?, ?, 1, ?)`
-    )
-    .run(email, name, hashPassword(password), role, now);
+  const res = await db.run(
+    `INSERT INTO admin_users (email, name, password_hash, role, is_active, created_at)
+     VALUES (?, ?, ?, ?, 1, ?)`,
+    [email, name, hashPassword(password), role, now]
+  );
 
-  const row = db
-    .prepare('SELECT id, email, name, role, is_active, last_login_at, created_at FROM admin_users WHERE id = ?')
-    .get(Number(res.lastInsertRowid)) as Record<string, unknown>;
+  const row = await db.get<Record<string, unknown>>(
+    'SELECT id, email, name, role, is_active, last_login_at, created_at FROM admin_users WHERE id = ?',
+    [Number(res.lastInsertRowid)]
+  );
 
-  return NextResponse.json({ user: mapAdminUser(row) }, { status: 201, headers: { 'Cache-Control': 'no-store' } });
+  return NextResponse.json({ user: mapAdminUser(row!) }, { status: 201, headers: { 'Cache-Control': 'no-store' } });
 }

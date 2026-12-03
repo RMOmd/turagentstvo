@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getDb } from '@/lib/db';
+import { getAppDb } from '@/lib/db';
 import { runTravelAgent } from '@/lib/ai/gemini-agent';
 import { handleTravelAgentQuery } from '@/lib/agent/travel-agent';
 import type { GeminiRunner } from '@/lib/ai/gemini-types';
@@ -183,8 +183,9 @@ test('Integration: Function calling loop, partial filter inheritance, pagination
   );
   assert.equal(turn6.booking_hotel_id, turn5.hotels[1].id);
 
-  // Clean up test session row from sqlite
-  getDb().prepare('DELETE FROM ai_chat_sessions WHERE session_id = ?').run(sessionId);
+  // Clean up test session row from DB
+  const db = await getAppDb();
+  await db.run('DELETE FROM ai_chat_sessions WHERE session_id = ?', [sessionId]);
 });
 
 test('Integration: Landmark disambiguation, events, vibe search, and missing-key diagnostic', async () => {
@@ -234,7 +235,8 @@ test('Integration: Landmark disambiguation, events, vibe search, and missing-key
     assert.ok(noKeyRes.reply.includes('GEMINI_API_KEY'));
   } finally {
     if (prevKey !== undefined) process.env.GEMINI_API_KEY = prevKey;
-    getDb().prepare('DELETE FROM ai_chat_sessions WHERE session_id = ?').run(activeGeoSessionId);
+    const db = await getAppDb();
+    await db.run('DELETE FROM ai_chat_sessions WHERE session_id = ?', [activeGeoSessionId]);
   }
 });
 
@@ -324,7 +326,8 @@ test('Integration: Destinations, city events, hotel details, previous-subset fil
   assert.equal(resetRes.applied_filters.city, undefined);
   assert.ok(resetRes.hotels.every((h) => h.country === 'Кипр'));
 
-  getDb().prepare('DELETE FROM ai_chat_sessions WHERE session_id = ?').run(extSessionId);
+  const db = await getAppDb();
+  await db.run('DELETE FROM ai_chat_sessions WHERE session_id = ?', [extSessionId]);
 });
 
 test('Integration: Tool budget cap stops infinite tool loops cleanly', async () => {
@@ -355,5 +358,6 @@ test('Integration: Tool budget cap stops infinite tool loops cleanly', async () 
     }
   );
   assert.ok(res.reply.length > 0);
-  getDb().prepare('DELETE FROM ai_chat_sessions WHERE session_id = ?').run(res.session_id);
+  const db = await getAppDb();
+  await db.run('DELETE FROM ai_chat_sessions WHERE session_id = ?', [res.session_id]);
 });

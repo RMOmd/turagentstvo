@@ -250,7 +250,7 @@ export async function runTravelAgent(
   }
 
   const lang = detectLanguageQuick(cleanMessage);
-  const session = loadOrCreateSession(input);
+  const session = await loadOrCreateSession(input);
 
   const toolsUsed = new Set<string>();
   let resultHotels: Hotel[] = [];
@@ -299,7 +299,7 @@ export async function runTravelAgent(
 
       appendHistoryTurn(session, 'user', cleanMessage);
       appendHistoryTurn(session, 'model', fastReply);
-      saveSession(session);
+      await saveSession(session);
 
       logTurn({
         ts: new Date().toISOString(),
@@ -350,7 +350,7 @@ export async function runTravelAgent(
     const maxLoopIterations = Math.max(1, config.maxToolCalls);
 
     for (let step = 0; step < maxLoopIterations; step += 1) {
-      const modelBudget = consumeDailyModelCallBudget();
+      const modelBudget = await consumeDailyModelCallBudget();
       if (!modelBudget.allowed) {
         throw new GeminiAgentError('DAILY_BUDGET_EXCEEDED', 'Daily Gemini model call limit exceeded', {
           httpStatus: 429,
@@ -437,7 +437,7 @@ export async function runTravelAgent(
 
         toolCallsCount += 1;
         toolsUsed.add(callName);
-        const execResult = executeToolCall(
+        const execResult = await executeToolCall(
           { id: rawCall.id, name: callName, args: callArgs },
           { session, request_id: requestId }
         );
@@ -484,7 +484,7 @@ export async function runTravelAgent(
     // Persist turn into history & save server session
     appendHistoryTurn(session, 'user', cleanMessage);
     appendHistoryTurn(session, 'model', finalReply);
-    saveSession(session);
+    await saveSession(session);
 
     const followUps = buildFollowUpQuestions(
       lang,
@@ -540,7 +540,7 @@ export async function runTravelAgent(
 
     // Preserve session context even if Gemini call fails transiently
     try {
-      saveSession(session);
+      await saveSession(session);
     } catch {
       // ignore storage errors while reporting primary failure
     }

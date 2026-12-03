@@ -1,4 +1,4 @@
-import { getDb } from './db';
+import { getAppDb } from './db';
 import { CountryInfo, Hotel, ReviewSource } from '@/types/travel';
 import crypto from 'node:crypto';
 
@@ -436,109 +436,108 @@ function hashReview(text: string, author: string, date: string): string {
   return crypto.createHash('sha256').update(normalized).digest('hex');
 }
 
-export function ensureSeeded(): void {
-  const db = getDb();
-  const countRow = db.prepare('SELECT COUNT(*) as cnt FROM countries').get() as { cnt: number };
-  if (countRow.cnt > 0) return;
-
-  const insertCountry = db.prepare(`
-    INSERT INTO countries (
-      code, name, region, capital, best_season, visa_info,
-      avg_flight_hours, avg_price_per_week_rub, vibe_tags, description, monthly_prices
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
+export async function ensureSeeded(): Promise<void> {
+  const db = await getAppDb();
+  const countRow = await db.get<{ cnt: number }>('SELECT COUNT(*) as cnt FROM countries');
+  if ((countRow?.cnt ?? 0) > 0) return;
 
   for (const c of COUNTRIES_SEED) {
-    insertCountry.run(
-      c.code,
-      c.name,
-      c.region,
-      c.capital,
-      c.best_season,
-      c.visa_info,
-      c.avg_flight_hours,
-      c.avg_price_per_week_rub,
-      JSON.stringify(c.vibe_tags),
-      c.description,
-      JSON.stringify(c.monthly_prices)
+    await db.run(
+      `INSERT INTO countries (
+        code, name, region, capital, best_season, visa_info,
+        avg_flight_hours, avg_price_per_week_rub, vibe_tags, description, monthly_prices
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (code) DO NOTHING`,
+      [
+        c.code,
+        c.name,
+        c.region,
+        c.capital,
+        c.best_season,
+        c.visa_info,
+        c.avg_flight_hours,
+        c.avg_price_per_week_rub,
+        JSON.stringify(c.vibe_tags),
+        c.description,
+        JSON.stringify(c.monthly_prices),
+      ]
     );
   }
-
-  const insertHotel = db.prepare(`
-    INSERT INTO hotels (
-      slug, name, country, country_code, region, city, stars, price_tier,
-      base_price_night_rub, lat, lng, beach_surface, vibe_tags,
-      food_score, beach_score, sea_distance_m, history_distance_km,
-      kids_score, quiet_score, overall_score, agent_summary, needs_rescore, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
-  `);
-
-  const insertSync = db.prepare(`
-    INSERT INTO hotel_source_sync (
-      hotel_id, source, hotel_external_id, last_synced_at, last_review_date, priority_tier
-    ) VALUES (?, ?, ?, ?, ?, 1)
-  `);
-
-  const insertReview = db.prepare(`
-    INSERT OR IGNORE INTO hotel_reviews (
-      hotel_id, source, hotel_external_id, external_review_id, content_hash,
-      author, rating, food_rating, beach_rating, quiet_rating, kids_rating,
-      review_date, text, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
 
   const now = new Date().toISOString();
   const sources: ReviewSource[] = ['tophotels', 'google', 'tripadvisor'];
 
   for (const h of HOTELS_SEED) {
-    const res = insertHotel.run(
-      h.slug,
-      h.name,
-      h.country,
-      h.country_code,
-      h.region,
-      h.city,
-      h.stars,
-      h.price_tier,
-      h.base_price_night_rub,
-      h.lat,
-      h.lng,
-      h.beach_surface,
-      JSON.stringify(h.vibe_tags),
-      h.food_score,
-      h.beach_score,
-      h.sea_distance_m,
-      h.history_distance_km,
-      h.kids_score,
-      h.quiet_score,
-      h.overall_score,
-      JSON.stringify(h.agent_summary),
-      now
+    const res = await db.run(
+      `INSERT INTO hotels (
+        slug, name, country, country_code, region, city, stars, price_tier,
+        base_price_night_rub, lat, lng, beach_surface, vibe_tags,
+        food_score, beach_score, sea_distance_m, history_distance_km,
+        kids_score, quiet_score, overall_score, agent_summary, needs_rescore, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+      [
+        h.slug,
+        h.name,
+        h.country,
+        h.country_code,
+        h.region,
+        h.city,
+        h.stars,
+        h.price_tier,
+        h.base_price_night_rub,
+        h.lat,
+        h.lng,
+        h.beach_surface,
+        JSON.stringify(h.vibe_tags),
+        h.food_score,
+        h.beach_score,
+        h.sea_distance_m,
+        h.history_distance_km,
+        h.kids_score,
+        h.quiet_score,
+        h.overall_score,
+        JSON.stringify(h.agent_summary),
+        now,
+      ]
     );
     const hotelId = Number(res.lastInsertRowid);
 
     for (const src of sources) {
       const extId = `${src}_${h.slug}`;
-      insertSync.run(hotelId, src, extId, now, '2026-10-15');
+      await db.run(
+        `INSERT INTO hotel_source_sync (
+          hotel_id, source, hotel_external_id, last_synced_at, last_review_date, priority_tier
+        ) VALUES (?, ?, ?, ?, ?, 1)
+        ON CONFLICT (hotel_id, source) DO NOTHING`,
+        [hotelId, src, extId, now, '2026-10-15']
+      );
 
       const sampleText = `Отличный опыт проживания в ${h.name}. ${h.agent_summary.food_note}`;
       const author = src === 'tophotels' ? 'Елена К.' : src === 'google' ? 'Marcus V.' : 'Claire D.';
       const date = '2026-10-15';
-      insertReview.run(
-        hotelId,
-        src,
-        extId,
-        `${extId}_rev_1`,
-        hashReview(sampleText, author, date),
-        author,
-        h.overall_score,
-        h.food_score,
-        h.beach_score,
-        h.quiet_score,
-        h.kids_score,
-        date,
-        sampleText,
-        now
+      await db.run(
+        `INSERT INTO hotel_reviews (
+          hotel_id, source, hotel_external_id, external_review_id, content_hash,
+          author, rating, food_rating, beach_rating, quiet_rating, kids_rating,
+          review_date, text, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT DO NOTHING`,
+        [
+          hotelId,
+          src,
+          extId,
+          `${extId}_rev_1`,
+          hashReview(sampleText, author, date),
+          author,
+          h.overall_score,
+          h.food_score,
+          h.beach_score,
+          h.quiet_score,
+          h.kids_score,
+          date,
+          sampleText,
+          now,
+        ]
       );
     }
   }

@@ -2,6 +2,14 @@ import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import fs from 'node:fs';
+import type { AppDb, DbRunResult } from './db-types';
+import {
+  getPostgresAppDb,
+  resetPostgresPoolForTests,
+  resolvePostgresUrl,
+} from './db-postgres';
+
+export type { AppDb, DbRunResult } from './db-types';
 
 let dbInstance: DatabaseSync | null = null;
 let loadedDbPath: string | null = null;
@@ -14,7 +22,12 @@ export function resolveDbPath(): string {
   return path.join(process.cwd(), 'data', 'aeroroute.db');
 }
 
-export function resetDbForTests(): void {
+export function isPostgresDriver(): boolean {
+  if (process.env.DB_PATH?.trim()) return false;
+  return Boolean(resolvePostgresUrl(false));
+}
+
+export async function resetDbForTests(): Promise<void> {
   if (dbInstance) {
     try {
       (dbInstance as unknown as { close?: () => void }).close?.();
@@ -24,13 +37,20 @@ export function resetDbForTests(): void {
     dbInstance = null;
     loadedDbPath = null;
   }
+  await resetPostgresPoolForTests();
 }
 
-export function getDb(): DatabaseSync {
+export function getSqliteDb(): DatabaseSync {
   const dbPath = resolveDbPath();
   if (dbInstance && loadedDbPath === dbPath) return dbInstance;
   if (dbInstance && loadedDbPath !== dbPath) {
-    resetDbForTests();
+    try {
+      (dbInstance as unknown as { close?: () => void }).close?.();
+    } catch {
+      // ignore close error
+    }
+    dbInstance = null;
+    loadedDbPath = null;
   }
 
   const dbDir = path.dirname(dbPath);
@@ -47,6 +67,54 @@ export function getDb(): DatabaseSync {
   dbInstance = db;
   loadedDbPath = dbPath;
   return db;
+}
+
+function wrapSqliteAsAppDb(db: DatabaseSync, inTx = false): AppDb {
+  return {
+    dialect: 'sqlite',
+    async query<T = Record<string, unknown>>(sql: string, params: unknown[] = []): Promise<T[]> {
+      return db.prepare(sql).all(...params) as T[];
+    },
+    async get<T = Record<string, unknown>>(sql: string, params: unknown[] = []): Promise<T | null> {
+      const row = db.prepare(sql).get(...params) as T | undefined;
+      return row ?? null;
+    },
+    async run(sql: string, params: unknown[] = []): Promise<DbRunResult> {
+      const res = db.prepare(sql).run(...params);
+      return {
+        changes: Number(res.changes ?? 0),
+        lastInsertRowid: Number(res.lastInsertRowid ?? 0),
+      };
+    },
+    async exec(sql: string): Promise<void> {
+      db.exec(sql);
+    },
+    async transaction<T>(fn: (tx: AppDb) => Promise<T>): Promise<T> {
+      if (inTx) {
+        return fn(wrapSqliteAsAppDb(db, true));
+      }
+      db.exec('BEGIN IMMEDIATE;');
+      try {
+        const result = await fn(wrapSqliteAsAppDb(db, true));
+        db.exec('COMMIT;');
+        return result;
+      } catch (err) {
+        try {
+          db.exec('ROLLBACK;');
+        } catch {
+          // ignore
+        }
+        throw err;
+      }
+    },
+  };
+}
+
+export async function getAppDb(): Promise<AppDb> {
+  if (isPostgresDriver()) {
+    return getPostgresAppDb();
+  }
+  return wrapSqliteAsAppDb(getSqliteDb());
 }
 
 function hasColumn(db: DatabaseSync, tableName: string, columnName: string): boolean {

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAdminApi } from '@/lib/admin/auth';
-import { getDb } from '@/lib/db';
+import { getAppDb } from '@/lib/db';
 
 const ALLOWED_STATUSES = new Set(['new', 'in_progress', 'done', 'cancelled']);
 
@@ -8,7 +8,7 @@ export async function GET(req: NextRequest) {
   const auth = await requireAdminApi();
   if (auth.error) return auth.error;
 
-  const db = getDb();
+  const db = await getAppDb();
   const sp = req.nextUrl.searchParams;
   const statusFilter = sp.get('status')?.trim() || '';
   const limit = Math.min(Math.max(Number(sp.get('limit') || 30), 1), 100);
@@ -24,33 +24,28 @@ export async function GET(req: NextRequest) {
 
   const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
 
-  const totalRow = db
-    .prepare(`SELECT COUNT(*) as c FROM bookings ${whereSql}`)
-    .get(...params) as { c: number };
+  const totalRow = await db.get<{ c: number }>(`SELECT COUNT(*) as c FROM bookings ${whereSql}`, params);
 
-  const bookings = db
-    .prepare(
-      `SELECT id, hotel_id, hotel_name, departure_city, date_from, date_to,
-              guests, children, nights, total_display, client_total_display,
-              client_name, client_contact, status, manager_note, consent_at, created_at
-       FROM bookings
-       ${whereSql}
-       ORDER BY CASE WHEN status = 'new' THEN 0 ELSE 1 END ASC, id DESC
-       LIMIT ? OFFSET ?`
-    )
-    .all(...params, limit, offset);
+  const bookings = await db.query<Record<string, unknown>>(
+    `SELECT id, hotel_id, hotel_name, departure_city, date_from, date_to,
+            guests, children, nights, total_display, client_total_display,
+            client_name, client_contact, status, manager_note, consent_at, created_at
+     FROM bookings
+     ${whereSql}
+     ORDER BY CASE WHEN status = 'new' THEN 0 ELSE 1 END ASC, id DESC
+     LIMIT ? OFFSET ?`,
+    [...params, limit, offset]
+  );
 
-  const countsRow = db
-    .prepare(
-      `SELECT
-         COUNT(*) as total,
-         SUM(CASE WHEN status = 'new' THEN 1 ELSE 0 END) as new_count,
-         SUM(CASE WHEN status = 'in_progress' THEN 1 ELSE 0 END) as in_progress_count,
-         SUM(CASE WHEN status = 'done' THEN 1 ELSE 0 END) as done_count,
-         SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) as cancelled_count
-       FROM bookings`
-    )
-    .get() as Record<string, number>;
+  const countsRow = await db.get<Record<string, number>>(
+    `SELECT
+       COUNT(*) as total,
+       SUM(CASE WHEN status = 'new' THEN 1 ELSE 0 END) as new_count,
+       SUM(CASE WHEN status = 'in_progress' THEN 1 ELSE 0 END) as in_progress_count,
+       SUM(CASE WHEN status = 'done' THEN 1 ELSE 0 END) as done_count,
+       SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) as cancelled_count
+     FROM bookings`
+  );
 
   return NextResponse.json(
     {

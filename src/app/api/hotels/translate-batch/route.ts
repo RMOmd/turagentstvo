@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getDb } from '@/lib/db';
+import { getAppDb } from '@/lib/db';
 import { getClientIp } from '@/lib/client-ip';
 import { checkRateLimit } from '@/lib/rate-limit';
 
@@ -18,7 +18,7 @@ function needsTranslation(text: string, lang: TargetLang): boolean {
  * для офлайн-обработки скриптом scripts/translate-catalog.mjs.
  */
 export async function POST(req: NextRequest) {
-  const rl = checkRateLimit(`translate:${getClientIp(req)}`, 30, 60_000);
+  const rl = await checkRateLimit(`translate:${getClientIp(req)}`, 30, 60_000);
   if (!rl.allowed) {
     return NextResponse.json(
       { error: 'Too many requests' },
@@ -41,16 +41,15 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ translations: {}, queued: 0 });
     }
 
-    const db = getDb();
+    const db = await getAppDb();
     const placeholders = ids.map(() => '?').join(',');
     const col = `pitch_${lang}`;
-    const rows = db
-      .prepare(
-        `SELECT id, agent_summary, ${col} as cached_pitch
-         FROM hotels
-         WHERE id IN (${placeholders}) AND (is_closed IS NULL OR is_closed = 0) AND (status IS NULL OR status = 'published')`
-      )
-      .all(...ids) as Array<{ id: number; agent_summary: string; cached_pitch: string | null }>;
+    const rows = await db.query<{ id: number; agent_summary: string; cached_pitch: string | null }>(
+      `SELECT id, agent_summary, ${col} as cached_pitch
+       FROM hotels
+       WHERE id IN (${placeholders}) AND (is_closed IS NULL OR is_closed = 0) AND (status IS NULL OR status = 'published')`,
+      ids
+    );
 
     const translations: Record<number, string> = {};
     const missingIds: number[] = [];
@@ -71,7 +70,7 @@ export async function POST(req: NextRequest) {
 
     if (missingIds.length > 0) {
       const mPlaceholders = missingIds.map(() => '?').join(',');
-      db.prepare(`UPDATE hotels SET needs_translation = 1 WHERE id IN (${mPlaceholders})`).run(...missingIds);
+      await db.run(`UPDATE hotels SET needs_translation = 1 WHERE id IN (${mPlaceholders})`, missingIds);
     }
 
     return NextResponse.json({ translations, queued: missingIds.length });

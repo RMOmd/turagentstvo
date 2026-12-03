@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getDb } from '@/lib/db';
+import { getAppDb } from '@/lib/db';
 import { hashPassword, mapAdminUser, MIN_ADMIN_PASSWORD_LENGTH, requireAdminApi } from '@/lib/admin/auth';
 import type { AdminRole } from '@/types/admin';
 
@@ -27,10 +27,11 @@ export async function PATCH(
     return NextResponse.json({ error: 'Нельзя деактивировать собственный аккаунт' }, { status: 400 });
   }
 
-  const db = getDb();
-  const target = db.prepare('SELECT id, name, role, is_active FROM admin_users WHERE id = ?').get(userId) as
-    | { id: number; name: string; role: AdminRole; is_active: number }
-    | undefined;
+  const db = await getAppDb();
+  const target = await db.get<{ id: number; name: string; role: AdminRole; is_active: number }>(
+    'SELECT id, name, role, is_active FROM admin_users WHERE id = ?',
+    [userId]
+  );
   if (!target) {
     return NextResponse.json({ error: 'Пользователь не найден' }, { status: 404 });
   }
@@ -41,12 +42,12 @@ export async function PATCH(
   const nextActive =
     body.is_active !== undefined ? (body.is_active === false || body.is_active === 0 ? 0 : 1) : target.is_active;
 
-  db.prepare('UPDATE admin_users SET name = ?, role = ?, is_active = ? WHERE id = ?').run(
+  await db.run('UPDATE admin_users SET name = ?, role = ?, is_active = ? WHERE id = ?', [
     nextName,
     nextRole,
     nextActive,
-    userId
-  );
+    userId,
+  ]);
 
   if (body.password !== undefined && body.password.trim() !== '') {
     const trimmedPassword = body.password.trim();
@@ -56,19 +57,20 @@ export async function PATCH(
         { status: 400 }
       );
     }
-    db.prepare('UPDATE admin_users SET password_hash = ? WHERE id = ?').run(
+    await db.run('UPDATE admin_users SET password_hash = ? WHERE id = ?', [
       hashPassword(trimmedPassword),
-      userId
-    );
+      userId,
+    ]);
   }
 
   if (nextActive === 0) {
-    db.prepare('DELETE FROM admin_sessions WHERE admin_id = ?').run(userId);
+    await db.run('DELETE FROM admin_sessions WHERE admin_id = ?', [userId]);
   }
 
-  const row = db
-    .prepare('SELECT id, email, name, role, is_active, last_login_at, created_at FROM admin_users WHERE id = ?')
-    .get(userId) as Record<string, unknown>;
+  const row = await db.get<Record<string, unknown>>(
+    'SELECT id, email, name, role, is_active, last_login_at, created_at FROM admin_users WHERE id = ?',
+    [userId]
+  );
 
-  return NextResponse.json({ user: mapAdminUser(row) }, { headers: { 'Cache-Control': 'no-store' } });
+  return NextResponse.json({ user: mapAdminUser(row!) }, { headers: { 'Cache-Control': 'no-store' } });
 }

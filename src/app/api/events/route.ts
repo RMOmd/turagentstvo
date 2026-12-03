@@ -4,7 +4,7 @@ import { EventCategory } from '@/types/travel';
 
 export async function GET(req: NextRequest) {
   const sp = req.nextUrl.searchParams;
-  const events = searchCityEvents({
+  const events = await searchCityEvents({
     country: sp.get('country') || undefined,
     city: sp.get('city') || undefined,
     date_from: sp.get('date_from') || undefined,

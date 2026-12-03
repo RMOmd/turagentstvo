@@ -1,4 +1,4 @@
-import { getDb } from './db';
+import { getAppDb } from './db';
 import { ensureSeeded } from './seed';
 import { attachNearestEvents } from './events-repo';
 import { CountryInfo, Hotel, HotelSearchParams } from '@/types/travel';
@@ -81,10 +81,10 @@ function mapHotel(row: Record<string, unknown>): Hotel {
   };
 }
 
-export function getAllCountries(): CountryInfo[] {
-  ensureSeeded();
-  const db = getDb();
-  const rows = db.prepare('SELECT * FROM countries ORDER BY name ASC').all() as Record<string, unknown>[];
+export async function getAllCountries(): Promise<CountryInfo[]> {
+  await ensureSeeded();
+  const db = await getAppDb();
+  const rows = await db.query<Record<string, unknown>>('SELECT * FROM countries ORDER BY name ASC');
   return rows.map(mapCountry);
 }
 
@@ -181,27 +181,29 @@ const ALLOWED_SORT_COLUMNS = new Set([
   'base_price_night_rub',
 ]);
 
-export function getHotelById(id: number, opts?: { includeDrafts?: boolean }): Hotel | null {
+export async function getHotelById(id: number, opts?: { includeDrafts?: boolean }): Promise<Hotel | null> {
   if (!Number.isInteger(id) || id <= 0) return null;
-  ensureSeeded();
-  const db = getDb();
+  await ensureSeeded();
+  const db = await getAppDb();
   const visibility = opts?.includeDrafts ? '(is_closed IS NULL OR is_closed = 0)' : PUBLIC_HOTEL_VISIBILITY_SQL;
-  const row = db
-    .prepare(`${HOTEL_SELECT_SQL} WHERE id = ? AND ${visibility} LIMIT 1`)
-    .get(id) as Record<string, unknown> | undefined;
+  const row = await db.get<Record<string, unknown>>(
+    `${HOTEL_SELECT_SQL} WHERE id = ? AND ${visibility} LIMIT 1`,
+    [id]
+  );
   return row ? mapHotel(row) : null;
 }
 
-export function getHotelsByIds(ids: number[], opts?: { includeDrafts?: boolean }): Hotel[] {
+export async function getHotelsByIds(ids: number[], opts?: { includeDrafts?: boolean }): Promise<Hotel[]> {
   const cleanIds = Array.from(new Set(ids.filter((id) => Number.isInteger(id) && id > 0))).slice(0, 50);
   if (cleanIds.length === 0) return [];
-  ensureSeeded();
-  const db = getDb();
+  await ensureSeeded();
+  const db = await getAppDb();
   const visibility = opts?.includeDrafts ? '(is_closed IS NULL OR is_closed = 0)' : PUBLIC_HOTEL_VISIBILITY_SQL;
   const placeholders = cleanIds.map(() => '?').join(', ');
-  const rows = db
-    .prepare(`${HOTEL_SELECT_SQL} WHERE id IN (${placeholders}) AND ${visibility}`)
-    .all(...cleanIds) as Record<string, unknown>[];
+  const rows = await db.query<Record<string, unknown>>(
+    `${HOTEL_SELECT_SQL} WHERE id IN (${placeholders}) AND ${visibility}`,
+    cleanIds
+  );
   const byId = new Map<number, Hotel>();
   for (const r of rows) {
     const mapped = mapHotel(r);
@@ -210,36 +212,35 @@ export function getHotelsByIds(ids: number[], opts?: { includeDrafts?: boolean }
   return cleanIds.map((id) => byId.get(id)).filter((h): h is Hotel => Boolean(h));
 }
 
-export function getAvailableCities(countries?: string[]): Array<{ country: string; city: string; count: number }> {
-  ensureSeeded();
-  const db = getDb();
+export async function getAvailableCities(
+  countries?: string[]
+): Promise<Array<{ country: string; city: string; count: number }>> {
+  await ensureSeeded();
+  const db = await getAppDb();
   const cleanCountries = (countries ?? []).map((c) => c.trim()).filter(Boolean);
   if (cleanCountries.length > 0) {
     const placeholders = cleanCountries.map(() => '?').join(', ');
-    return db
-      .prepare(
-        `SELECT country, city, COUNT(*) as count
-         FROM hotels
-         WHERE ${PUBLIC_HOTEL_VISIBILITY_SQL} AND country IN (${placeholders})
-         GROUP BY country, city
-         ORDER BY count DESC, city ASC`
-      )
-      .all(...cleanCountries) as Array<{ country: string; city: string; count: number }>;
-  }
-  return db
-    .prepare(
+    return db.query<{ country: string; city: string; count: number }>(
       `SELECT country, city, COUNT(*) as count
        FROM hotels
-       WHERE ${PUBLIC_HOTEL_VISIBILITY_SQL}
+       WHERE ${PUBLIC_HOTEL_VISIBILITY_SQL} AND country IN (${placeholders})
        GROUP BY country, city
-       ORDER BY count DESC, city ASC`
-    )
-    .all() as Array<{ country: string; city: string; count: number }>;
+       ORDER BY count DESC, city ASC`,
+      cleanCountries
+    );
+  }
+  return db.query<{ country: string; city: string; count: number }>(
+    `SELECT country, city, COUNT(*) as count
+     FROM hotels
+     WHERE ${PUBLIC_HOTEL_VISIBILITY_SQL}
+     GROUP BY country, city
+     ORDER BY count DESC, city ASC`
+  );
 }
 
-export function searchHotels(params: HotelSearchParams = {}): Hotel[] {
-  ensureSeeded();
-  const db = getDb();
+export async function searchHotels(params: HotelSearchParams = {}): Promise<Hotel[]> {
+  await ensureSeeded();
+  const db = await getAppDb();
 
   const where: string[] = [
     params.include_drafts ? '(is_closed IS NULL OR is_closed = 0)' : PUBLIC_HOTEL_VISIBILITY_SQL,
@@ -323,7 +324,7 @@ export function searchHotels(params: HotelSearchParams = {}): Hotel[] {
   }
   if (params.has_heated_pool) {
     where.push(
-      `(full_description LIKE '%подогрев%' OR full_description LIKE '%heated%' OR full_description_ru LIKE '%подогрев%')`
+      `(LOWER(full_description) LIKE LOWER('%подогрев%') OR LOWER(full_description) LIKE LOWER('%heated%') OR LOWER(full_description_ru) LIKE LOWER('%подогрев%'))`
     );
   }
   if (params.vibes && params.vibes.length > 0) {
@@ -374,11 +375,11 @@ export function searchHotels(params: HotelSearchParams = {}): Hotel[] {
 
   const sql = `${HOTEL_SELECT_SQL} ${whereClause} ${orderClause} LIMIT ? OFFSET ?`;
 
-  const rows = db.prepare(sql).all(...values, sqlLimit, sqlOffset) as Record<string, unknown>[];
+  const rows = await db.query<Record<string, unknown>>(sql, [...values, sqlLimit, sqlOffset]);
   let hotels = rows.map(mapHotel);
 
   // Привязываем ближайшие пересекающиеся события Европы по датам поездки
-  hotels = attachNearestEvents(hotels, params.date_from, params.date_to);
+  hotels = await attachNearestEvents(hotels, params.date_from, params.date_to);
 
   if (params.near_events) {
     hotels = hotels.filter((h) => h.nearest_event !== null && h.nearest_event !== undefined);

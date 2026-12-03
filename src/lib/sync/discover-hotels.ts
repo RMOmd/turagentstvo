@@ -1,4 +1,4 @@
-import { getDb } from '../db';
+import { getAppDb } from '../db';
 import { ensureSeeded } from '../seed';
 import { WorldRegion } from '@/types/travel';
 
@@ -95,8 +95,8 @@ export async function discoverHotelsByCountry(
   countryCode: string,
   limit = 25
 ): Promise<{ country: string; fetched: number; inserted: number }> {
-  ensureSeeded();
-  const db = getDb();
+  await ensureSeeded();
+  const db = await getAppDb();
   const code = countryCode.toUpperCase();
   const target = DISCOVER_COUNTRIES[code];
   if (!target) {
@@ -104,28 +104,30 @@ export async function discoverHotelsByCountry(
   }
 
   // Гарантируем наличие страны в таблице countries
-  db.prepare(`
-    INSERT OR IGNORE INTO countries (
+  await db.run(
+    `INSERT INTO countries (
       code, name, region, capital, best_season, visa_info,
       avg_flight_hours, avg_price_per_week_rub, vibe_tags, description, monthly_prices
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    target.code,
-    target.name,
-    target.region,
-    target.capital,
-    target.best_season,
-    target.visa_info,
-    target.avg_flight_hours,
-    target.avg_price_per_week_rub,
-    JSON.stringify(['beach', 'family', 'quiet']),
-    `Курорты и отели направления ${target.name} (данные OpenStreetMap).`,
-    JSON.stringify([
-      { month: 'Май', price: target.avg_price_per_week_rub },
-      { month: 'Июн', price: Math.round(target.avg_price_per_week_rub * 1.15) },
-      { month: 'Сен', price: Math.round(target.avg_price_per_week_rub * 1.05) },
-      { month: 'Окт', price: Math.round(target.avg_price_per_week_rub * 0.9) },
-    ])
+    ON CONFLICT (code) DO NOTHING`,
+    [
+      target.code,
+      target.name,
+      target.region,
+      target.capital,
+      target.best_season,
+      target.visa_info,
+      target.avg_flight_hours,
+      target.avg_price_per_week_rub,
+      JSON.stringify(['beach', 'family', 'quiet']),
+      `Курорты и отели направления ${target.name} (данные OpenStreetMap).`,
+      JSON.stringify([
+        { month: 'Май', price: target.avg_price_per_week_rub },
+        { month: 'Июн', price: Math.round(target.avg_price_per_week_rub * 1.15) },
+        { month: 'Сен', price: Math.round(target.avg_price_per_week_rub * 1.05) },
+        { month: 'Окт', price: Math.round(target.avg_price_per_week_rub * 0.9) },
+      ]),
+    ]
   );
 
   const BBOX_BY_COUNTRY: Record<string, string> = {
@@ -205,14 +207,15 @@ export async function discoverHotelsByCountry(
     }));
   }
 
-  const insertHotel = db.prepare(`
-    INSERT OR IGNORE INTO hotels (
+  const insertHotelSql = `
+    INSERT INTO hotels (
       slug, name, country, country_code, region, city, stars, price_tier,
       base_price_night_rub, lat, lng, beach_surface, vibe_tags,
       food_score, beach_score, sea_distance_m, history_distance_km,
       kids_score, quiet_score, overall_score, agent_summary, needs_rescore, updated_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
-  `);
+    ON CONFLICT DO NOTHING
+  `;
 
   let inserted = 0;
   const now = new Date().toISOString();
@@ -238,7 +241,7 @@ export async function discoverHotelsByCountry(
       honest_cons: 'Карточка создана автоматически из OSM; детали уточняются при синхронизации отзывов.',
     };
 
-    const r = insertHotel.run(
+    const r = await db.run(insertHotelSql, [
       slug,
       name,
       target.name,
@@ -260,8 +263,8 @@ export async function discoverHotelsByCountry(
       8.0,
       8.0,
       JSON.stringify(summary),
-      now
-    );
+      now,
+    ]);
 
     if (r.changes > 0) inserted++;
   }

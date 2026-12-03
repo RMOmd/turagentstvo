@@ -5,6 +5,7 @@ import {
   CollectionInput,
   deleteCollectionV2,
   getCollectionV2ById,
+  getStoriesModuleSettings,
   updateCollectionV2,
 } from '@/lib/stories-v2-repo';
 
@@ -21,7 +22,7 @@ export async function GET(
     return NextResponse.json({ error: 'Invalid collection ID' }, { status: 400 });
   }
 
-  const data = getCollectionV2ById(collectionId);
+  const data = await getCollectionV2ById(collectionId);
   if (!data) {
     return NextResponse.json({ error: 'Collection not found' }, { status: 404 });
   }
@@ -35,7 +36,8 @@ export async function PATCH(
   const auth = await requireAdminApi();
   if (auth.error) return auth.error;
 
-  const permCol = checkStoryPermission(auth.admin.role, 'collections');
+  const settings = await getStoriesModuleSettings();
+  const permCol = checkStoryPermission(auth.admin.role, 'collections', settings);
   if (!permCol.allowed) {
     return NextResponse.json({ error: permCol.reason }, { status: 403 });
   }
@@ -46,7 +48,7 @@ export async function PATCH(
     return NextResponse.json({ error: 'Invalid collection ID' }, { status: 400 });
   }
 
-  const existing = getCollectionV2ById(collectionId);
+  const existing = await getCollectionV2ById(collectionId);
   if (!existing) {
     return NextResponse.json({ error: 'Collection not found' }, { status: 404 });
   }
@@ -57,13 +59,13 @@ export async function PATCH(
   }
 
   if (body.status !== undefined && body.status !== existing.collection.status) {
-    const permPub = checkStoryPermission(auth.admin.role, 'publish');
+    const permPub = checkStoryPermission(auth.admin.role, 'publish', settings);
     if (!permPub.allowed) {
       return NextResponse.json({ error: permPub.reason }, { status: 403 });
     }
   }
 
-  const collection = updateCollectionV2(collectionId, body, auth.admin.id);
+  const collection = await updateCollectionV2(collectionId, body, auth.admin.id);
   return NextResponse.json({ collection }, { headers: { 'Cache-Control': 'no-store' } });
 }
 
@@ -74,11 +76,12 @@ export async function DELETE(
   const auth = await requireAdminApi();
   if (auth.error) return auth.error;
 
-  const permCol = checkStoryPermission(auth.admin.role, 'collections');
+  const settings = await getStoriesModuleSettings();
+  const permCol = checkStoryPermission(auth.admin.role, 'collections', settings);
   if (!permCol.allowed) {
     return NextResponse.json({ error: permCol.reason }, { status: 403 });
   }
-  const permDel = checkStoryPermission(auth.admin.role, 'delete');
+  const permDel = checkStoryPermission(auth.admin.role, 'delete', settings);
   if (!permDel.allowed) {
     return NextResponse.json({ error: permDel.reason }, { status: 403 });
   }
@@ -89,7 +92,7 @@ export async function DELETE(
     return NextResponse.json({ error: 'Invalid collection ID' }, { status: 400 });
   }
 
-  const ok = deleteCollectionV2(collectionId);
+  const ok = await deleteCollectionV2(collectionId);
   if (!ok) {
     return NextResponse.json({ error: 'Collection not found' }, { status: 404 });
   }

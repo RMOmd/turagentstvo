@@ -4,7 +4,7 @@ import AdminUsersManager from '@/components/admin/AdminUsersManager';
 
 async function AdminUsersContent() {
   const currentAdmin = await requireAdminPage({ requireSuperadmin: true });
-  const users = listAdminUsers();
+  const users = await listAdminUsers();
   return <AdminUsersManager initialUsers={users} currentAdminId={currentAdmin.id} />;
 }
 

@@ -1,5 +1,6 @@
-import { getDb } from '@/lib/db';
+import { getAppDb } from '@/lib/db';
 import { searchCityEvents } from '@/lib/events-repo';
+import { getFxRatesSnapshot, type FxRatesSnapshot } from '@/lib/fx';
 import { haversineKm } from '@/lib/geo';
 import {
   getAllCountries,
@@ -56,7 +57,8 @@ function summarizeHotelForModel(
   h: Hotel,
   nights: number,
   currency: ServerSessionState['trip_profile']['default_currency'],
-  position?: number
+  position?: number,
+  fx?: FxRatesSnapshot
 ) {
   const totalRub = h.base_price_night_rub * nights;
   return {
@@ -67,9 +69,9 @@ function summarizeHotelForModel(
     city: h.city,
     stars: h.stars,
     price_tier: h.price_tier,
-    total_price_display: `${formatRubAmount(totalRub, currency)} (${nights} ноч.)`,
-    total_price_usd: formatRubAmount(totalRub, 'USD'),
-    total_price_eur: formatRubAmount(totalRub, 'EUR'),
+    total_price_display: `${formatRubAmount(totalRub, currency, fx)} (${nights} ноч.)`,
+    total_price_usd: formatRubAmount(totalRub, 'USD', fx),
+    total_price_eur: formatRubAmount(totalRub, 'EUR', fx),
     overall_score_10: Number((h.final_score_10 ?? h.overall_score).toFixed(2)),
     food_score: h.food_score,
     beach_score: h.beach_score,
@@ -100,38 +102,39 @@ function summarizeHotelForModel(
 function summarizeHotelList(
   hotels: Hotel[],
   nights: number,
-  currency: ServerSessionState['trip_profile']['default_currency']
+  currency: ServerSessionState['trip_profile']['default_currency'],
+  fx?: FxRatesSnapshot
 ) {
-  return hotels.map((h, idx) => summarizeHotelForModel(h, nights, currency, idx + 1));
+  return hotels.map((h, idx) => summarizeHotelForModel(h, nights, currency, idx + 1, fx));
 }
 
-function resolveHotelFromArgs(
+async function resolveHotelFromArgs(
   args: Record<string, unknown>,
   session: ServerSessionState
-): Hotel | null {
+): Promise<Hotel | null> {
   const explicitId = clampInt(args.hotel_id, 1, 1_000_000);
   if (explicitId !== undefined) {
     return getHotelById(explicitId);
   }
   const pos = clampInt(args.position_in_last_results, 1, 50);
   if (pos !== undefined && session.last_hotels[pos - 1]) {
-    return getHotelById(session.last_hotels[pos - 1].id) || session.last_hotels[pos - 1];
+    return (await getHotelById(session.last_hotels[pos - 1].id)) || session.last_hotels[pos - 1];
   }
   if (session.selected_hotel_id) {
     return getHotelById(session.selected_hotel_id);
   }
   if (session.last_hotels.length === 1) {
-    return getHotelById(session.last_hotels[0].id) || session.last_hotels[0];
+    return (await getHotelById(session.last_hotels[0].id)) || session.last_hotels[0];
   }
   return null;
 }
 
-function executeHotelSearchWithSession(
+async function executeHotelSearchWithSession(
   session: ServerSessionState,
   filters: HotelSearchParams,
   limit: number,
   options: { excludeShown?: boolean } = {}
-): { hotels: Hotel[]; hasMore: boolean } {
+): Promise<{ hotels: Hotel[]; hasMore: boolean }> {
   const excludeIds = options.excludeShown ? session.shown_hotel_ids : [];
   const queryParams: HotelSearchParams = {
     ...filters,
@@ -139,7 +142,7 @@ function executeHotelSearchWithSession(
     limit: Math.min(21, limit + 1),
   };
 
-  const fetched = searchHotels(queryParams);
+  const fetched = await searchHotels(queryParams);
   const hasMore = fetched.length > limit;
   const sliced = fetched.slice(0, limit);
 
@@ -165,10 +168,11 @@ function executeHotelSearchWithSession(
   return { hotels: sliced, hasMore };
 }
 
-function handleSearchHotels(
+async function handleSearchHotels(
   args: Record<string, unknown>,
-  session: ServerSessionState
-): ToolExecutionResult {
+  session: ServerSessionState,
+  fx: FxRatesSnapshot
+): Promise<ToolExecutionResult> {
   const resetAll = args.reset_all === true;
   if (resetAll) {
     session.shown_hotel_ids = [];
@@ -210,7 +214,7 @@ function handleSearchHotels(
 
   const rawCountries = asStringArray(args.countries, 10);
   if (rawCountries) {
-    const res = resolveCountryNames(rawCountries);
+    const res = await resolveCountryNames(rawCountries);
     if (res.resolved.length === 0) {
       return {
         name: 'search_hotels',
@@ -229,8 +233,9 @@ function handleSearchHotels(
   const rawCities = asStringArray(args.cities, 10);
   if (rawCities) {
     const countryScope = patch.countries ?? (resetAll ? undefined : session.active_filters.countries || (session.active_filters.country ? [session.active_filters.country] : undefined));
-    const res = resolveCities(rawCities, rawCountries ? countryScope : undefined);
+    const res = await resolveCities(rawCities, rawCountries ? countryScope : undefined);
     if (res.cities.length === 0) {
+      const sampleCities = await getAvailableCities(countryScope);
       return {
         name: 'search_hotels',
         ok: false,
@@ -238,7 +243,7 @@ function handleSearchHotels(
         data: {
           error: 'Requested city/cities were not found in the hotel database.',
           unmatched: res.unmatched,
-          sample_cities: getAvailableCities(countryScope).slice(0, 25),
+          sample_cities: sampleCities.slice(0, 25),
         },
       };
     }
@@ -307,7 +312,7 @@ function handleSearchHotels(
   let budgetNote: string | undefined;
   const budgetAmount = clampNum(args.budget_amount, 1, 10_000_000);
   if (budgetAmount !== undefined) {
-    const conv = convertBudgetToMaxRubPerNight({
+    const conv = await convertBudgetToMaxRubPerNight({
       amount: budgetAmount,
       currency: typeof args.budget_currency === 'string' ? args.budget_currency : undefined,
       scope: typeof args.budget_scope === 'string' ? (args.budget_scope as BudgetScope) : 'total_trip',
@@ -395,11 +400,12 @@ function handleSearchHotels(
   });
   session.active_filters = nextFilters;
 
-  const { hotels, hasMore } = executeHotelSearchWithSession(session, nextFilters, limit, {
+  const { hotels, hasMore } = await executeHotelSearchWithSession(session, nextFilters, limit, {
     excludeShown: false,
   });
 
-  const countriesMeta = getAllCountries().filter((c) => {
+  const allCountries = await getAllCountries();
+  const countriesMeta = allCountries.filter((c) => {
     if (nextFilters.countries?.length) return nextFilters.countries.includes(c.name);
     if (nextFilters.country) return c.name === nextFilters.country;
     return false;
@@ -423,15 +429,16 @@ function handleSearchHotels(
       hotels: summarizeHotelList(
         hotels,
         session.trip_profile.nights,
-        session.trip_profile.default_currency
+        session.trip_profile.default_currency,
+        fx
       ),
     },
   };
 }
 
-function handleSearchDestinations(args: Record<string, unknown>): ToolExecutionResult {
-  let countries = getAllCountries();
-  const cityRows = getAvailableCities();
+async function handleSearchDestinations(args: Record<string, unknown>): Promise<ToolExecutionResult> {
+  let countries = await getAllCountries();
+  const cityRows = await getAvailableCities();
   const countByCountry = new Map<string, { total: number; cities: Array<{ city: string; count: number }> }>();
   for (const r of cityRows) {
     const entry = countByCountry.get(r.country) ?? { total: 0, cities: [] };
@@ -442,7 +449,7 @@ function handleSearchDestinations(args: Record<string, unknown>): ToolExecutionR
 
   const reqCountries = asStringArray(args.countries, 10);
   if (reqCountries) {
-    const resolved = resolveCountryNames(reqCountries);
+    const resolved = await resolveCountryNames(reqCountries);
     if (resolved.resolved.length === 0) {
       return {
         name: 'search_destinations',
@@ -505,15 +512,16 @@ function handleSearchDestinations(args: Record<string, unknown>): ToolExecutionR
   };
 }
 
-function handleSearchCityEvents(
+async function handleSearchCityEvents(
   args: Record<string, unknown>,
-  session: ServerSessionState
-): ToolExecutionResult {
+  session: ServerSessionState,
+  fx: FxRatesSnapshot
+): Promise<ToolExecutionResult> {
   const rawCountries = asStringArray(args.countries, 10);
-  const resolvedCountries = rawCountries ? resolveCountryNames(rawCountries).resolved : undefined;
+  const resolvedCountries = rawCountries ? (await resolveCountryNames(rawCountries)).resolved : undefined;
 
   const rawCities = asStringArray(args.cities, 10);
-  const resolvedCitiesRes = rawCities ? resolveCities(rawCities, resolvedCountries) : undefined;
+  const resolvedCitiesRes = rawCities ? await resolveCities(rawCities, resolvedCountries) : undefined;
 
   const rawCats = asStringArray(args.categories, 5);
   const validCats = rawCats?.filter((c): c is EventCategory =>
@@ -541,7 +549,7 @@ function handleSearchCityEvents(
 
   session.active_filters = applyFilterPatch(session.active_filters, eventFilterPatch, session.trip_profile);
 
-  const events = searchCityEvents({
+  const events = await searchCityEvents({
     countries: session.active_filters.countries,
     country: session.active_filters.countries?.length ? undefined : session.active_filters.country,
     cities: session.active_filters.cities,
@@ -557,7 +565,7 @@ function handleSearchCityEvents(
   let matchedHotels: Hotel[] = [];
   if (args.include_nearby_hotels !== false) {
     const hotelLimit = clampInt(args.hotel_limit, 1, 20) ?? 3;
-    const candidates = searchHotels({
+    const candidates = await searchHotels({
       ...session.active_filters,
       near_events: events.length > 0 ? undefined : session.active_filters.near_events,
       limit: 200,
@@ -618,19 +626,23 @@ function handleSearchCityEvents(
       hotels: summarizeHotelList(
         matchedHotels,
         session.trip_profile.nights,
-        session.trip_profile.default_currency
+        session.trip_profile.default_currency,
+        fx
       ),
     },
   };
 }
 
-function handleSearchNearbyPlaces(
+async function handleSearchNearbyPlaces(
   args: Record<string, unknown>,
-  session: ServerSessionState
-): ToolExecutionResult {
+  session: ServerSessionState,
+  fx: FxRatesSnapshot
+): Promise<ToolExecutionResult> {
   const placeQuery = typeof args.place_query === 'string' ? args.place_query.trim() : '';
   const countryHintRaw = typeof args.country_hint === 'string' ? args.country_hint.trim() : undefined;
-  const resolvedHint = countryHintRaw ? resolveCountryNames([countryHintRaw]).resolved[0] : session.active_filters.country;
+  const resolvedHint = countryHintRaw
+    ? (await resolveCountryNames([countryHintRaw])).resolved[0]
+    : session.active_filters.country;
 
   let target: { label: string; country: string; city?: string; lat: number; lng: number } | undefined;
 
@@ -644,7 +656,7 @@ function handleSearchNearbyPlaces(
       lng: explicitLng,
     };
   } else {
-    const resolved = resolveLandmarkOrPlace(placeQuery, resolvedHint);
+    const resolved = await resolveLandmarkOrPlace(placeQuery, resolvedHint);
     if (resolved.ambiguous && resolved.candidates) {
       return {
         name: 'search_nearby_places',
@@ -695,7 +707,7 @@ function handleSearchNearbyPlaces(
     lng: target.lng,
   };
 
-  const candidates = searchHotels({ ...searchFilters, limit: 5000 }).filter((h) =>
+  const candidates = (await searchHotels({ ...searchFilters, limit: 5000 })).filter((h) =>
     isValidCoordinates(h.lat, h.lng)
   );
 
@@ -729,18 +741,19 @@ function handleSearchNearbyPlaces(
       count: hotels.length,
       has_more: ranked.length > limit,
       hotels: sliced.map((r, idx) => ({
-        ...summarizeHotelForModel(r.hotel, session.trip_profile.nights, session.trip_profile.default_currency, idx + 1),
+        ...summarizeHotelForModel(r.hotel, session.trip_profile.nights, session.trip_profile.default_currency, idx + 1, fx),
         distance_to_place_km: r.distance_km,
       })),
     },
   };
 }
 
-function handleGetHotelDetails(
+async function handleGetHotelDetails(
   args: Record<string, unknown>,
-  session: ServerSessionState
-): ToolExecutionResult {
-  const hotel = resolveHotelFromArgs(args, session);
+  session: ServerSessionState,
+  fx: FxRatesSnapshot
+): Promise<ToolExecutionResult> {
+  const hotel = await resolveHotelFromArgs(args, session);
   if (!hotel) {
     return {
       name: 'get_hotel_details',
@@ -754,16 +767,15 @@ function handleGetHotelDetails(
 
   session.selected_hotel_id = hotel.id;
 
-  const db = getDb();
-  const reviews = db
-    .prepare(
-      `SELECT source, author, rating, review_date, text
-       FROM hotel_reviews
-       WHERE hotel_id = ?
-       ORDER BY review_date DESC, id DESC
-       LIMIT 5`
-    )
-    .all(hotel.id) as Array<{ source: string; author: string; rating: number; review_date: string; text: string }>;
+  const db = await getAppDb();
+  const reviews = await db.query<{ source: string; author: string; rating: number; review_date: string; text: string }>(
+    `SELECT source, author, rating, review_date, text
+     FROM hotel_reviews
+     WHERE hotel_id = ?
+     ORDER BY review_date DESC, id DESC
+     LIMIT 5`,
+    [hotel.id]
+  );
 
   const descRaw = hotel.full_description_ru || hotel.full_description || hotel.full_description_en || '';
 
@@ -773,7 +785,7 @@ function handleGetHotelDetails(
     hotels: [hotel],
     data: {
       hotel: {
-        ...summarizeHotelForModel(hotel, session.trip_profile.nights, session.trip_profile.default_currency),
+        ...summarizeHotelForModel(hotel, session.trip_profile.nights, session.trip_profile.default_currency, undefined, fx),
         lat: hotel.lat,
         lng: hotel.lng,
         tophotels_score: hotel.tophotels_score,
@@ -792,10 +804,11 @@ function handleGetHotelDetails(
   };
 }
 
-function handleCompareHotels(
+async function handleCompareHotels(
   args: Record<string, unknown>,
-  session: ServerSessionState
-): ToolExecutionResult {
+  session: ServerSessionState,
+  fx: FxRatesSnapshot
+): Promise<ToolExecutionResult> {
   const explicitIds = asNumberArray(args.hotel_ids, MAX_COMPARE_HOTELS) ?? [];
   const positions = asNumberArray(args.positions, MAX_COMPARE_HOTELS) ?? [];
 
@@ -813,7 +826,7 @@ function handleCompareHotels(
     }
   }
 
-  const hotels = getHotelsByIds(targetIds.slice(0, MAX_COMPARE_HOTELS));
+  const hotels = await getHotelsByIds(targetIds.slice(0, MAX_COMPARE_HOTELS));
   if (hotels.length < 2) {
     return {
       name: 'compare_hotels',
@@ -835,7 +848,8 @@ function handleCompareHotels(
       hotels: summarizeHotelList(
         hotels,
         session.trip_profile.nights,
-        session.trip_profile.default_currency
+        session.trip_profile.default_currency,
+        fx
       ),
       leaders: {
         highest_overall: hotels.slice().sort((a, b) => (b.final_score_10 ?? b.overall_score) - (a.final_score_10 ?? a.overall_score))[0]?.name,
@@ -848,16 +862,17 @@ function handleCompareHotels(
   };
 }
 
-function handleGetMoreHotels(
+async function handleGetMoreHotels(
   args: Record<string, unknown>,
-  session: ServerSessionState
-): ToolExecutionResult {
+  session: ServerSessionState,
+  fx: FxRatesSnapshot
+): Promise<ToolExecutionResult> {
   const limit = clampInt(args.limit, 1, 20) ?? session.active_filters.limit ?? 3;
   const patch: FilterPatch = { limit };
 
   const rawCountries = asStringArray(args.countries, 10);
   if (rawCountries) {
-    const resolved = resolveCountryNames(rawCountries);
+    const resolved = await resolveCountryNames(rawCountries);
     if (resolved.resolved.length > 0) {
       patch.countries = resolved.resolved;
       // Clear landmark when explicitly switching country for pagination
@@ -880,7 +895,7 @@ function handleGetMoreHotels(
   if (session.last_landmark) {
     const target = session.last_landmark;
     const excl = new Set(session.shown_hotel_ids);
-    const candidates = searchHotels({ ...session.active_filters, limit: 5000 }).filter(
+    const candidates = (await searchHotels({ ...session.active_filters, limit: 5000 })).filter(
       (h) => isValidCoordinates(h.lat, h.lng) && !excl.has(h.id)
     );
     const ranked = candidates
@@ -911,14 +926,14 @@ function handleGetMoreHotels(
         landmark: target.label,
         applied_filters: session.active_filters,
         hotels: sliced.map((r, idx) => ({
-          ...summarizeHotelForModel(r.hotel, session.trip_profile.nights, session.trip_profile.default_currency, idx + 1),
+          ...summarizeHotelForModel(r.hotel, session.trip_profile.nights, session.trip_profile.default_currency, idx + 1, fx),
           distance_to_place_km: r.distance_km,
         })),
       },
     };
   }
 
-  const { hotels, hasMore } = executeHotelSearchWithSession(
+  const { hotels, hasMore } = await executeHotelSearchWithSession(
     session,
     session.active_filters,
     limit,
@@ -936,16 +951,18 @@ function handleGetMoreHotels(
       hotels: summarizeHotelList(
         hotels,
         session.trip_profile.nights,
-        session.trip_profile.default_currency
+        session.trip_profile.default_currency,
+        fx
       ),
     },
   };
 }
 
-function handleSearchByVibe(
+async function handleSearchByVibe(
   args: Record<string, unknown>,
-  session: ServerSessionState
-): ToolExecutionResult {
+  session: ServerSessionState,
+  fx: FxRatesSnapshot
+): Promise<ToolExecutionResult> {
   const stylesRaw = asStringArray(args.styles, 6) ?? [];
   const styles = stylesRaw.filter((s): s is (typeof VIBE_VALUES)[number] =>
     (VIBE_VALUES as readonly string[]).includes(s)
@@ -966,13 +983,13 @@ function handleSearchByVibe(
 
   const rawCountries = asStringArray(args.countries, 10);
   if (rawCountries) {
-    const resolved = resolveCountryNames(rawCountries);
+    const resolved = await resolveCountryNames(rawCountries);
     if (resolved.resolved.length > 0) patch.countries = resolved.resolved;
   }
 
   const rawCities = asStringArray(args.cities, 10);
   if (rawCities) {
-    const resolved = resolveCities(rawCities);
+    const resolved = await resolveCities(rawCities);
     if (resolved.cities.length > 0) patch.cities = resolved.cities;
   }
 
@@ -1043,7 +1060,7 @@ function handleSearchByVibe(
   const nextFilters = applyFilterPatch(session.active_filters, patch, session.trip_profile);
   session.active_filters = nextFilters;
 
-  const { hotels, hasMore } = executeHotelSearchWithSession(session, nextFilters, limit, {
+  const { hotels, hasMore } = await executeHotelSearchWithSession(session, nextFilters, limit, {
     excludeShown: false,
   });
 
@@ -1061,17 +1078,19 @@ function handleSearchByVibe(
       hotels: summarizeHotelList(
         hotels,
         session.trip_profile.nights,
-        session.trip_profile.default_currency
+        session.trip_profile.default_currency,
+        fx
       ),
     },
   };
 }
 
-function handleOpenBookingBuilder(
+async function handleOpenBookingBuilder(
   args: Record<string, unknown>,
-  session: ServerSessionState
-): ToolExecutionResult {
-  const target = resolveHotelFromArgs(args, session);
+  session: ServerSessionState,
+  fx: FxRatesSnapshot
+): Promise<ToolExecutionResult> {
+  const target = await resolveHotelFromArgs(args, session);
   if (!target) {
     return {
       name: 'open_booking_builder',
@@ -1099,7 +1118,7 @@ function handleOpenBookingBuilder(
       booking_form_opened_not_reserved: true,
       important_note:
         'Only the booking request form is opened in the UI. Flight tickets and hotel rooms are NOT actually purchased/booked yet until the user submits the form and a manager confirms.',
-      hotel: summarizeHotelForModel(target, trip.nights, trip.default_currency),
+      hotel: summarizeHotelForModel(target, trip.nights, trip.default_currency, undefined, fx),
       trip_params: {
         departure_city: trip.departure_city,
         date_from: trip.date_from ?? null,
@@ -1112,31 +1131,32 @@ function handleOpenBookingBuilder(
   };
 }
 
-export function executeToolCall(
+export async function executeToolCall(
   call: ToolCallInput,
   ctx: ToolExecutionContext
-): ToolExecutionResult {
+): Promise<ToolExecutionResult> {
   const args = call.args && typeof call.args === 'object' ? call.args : {};
   try {
+    const fx = await getFxRatesSnapshot();
     switch (call.name) {
       case 'search_hotels':
-        return handleSearchHotels(args, ctx.session);
+        return await handleSearchHotels(args, ctx.session, fx);
       case 'search_destinations':
-        return handleSearchDestinations(args);
+        return await handleSearchDestinations(args);
       case 'search_city_events':
-        return handleSearchCityEvents(args, ctx.session);
+        return await handleSearchCityEvents(args, ctx.session, fx);
       case 'search_nearby_places':
-        return handleSearchNearbyPlaces(args, ctx.session);
+        return await handleSearchNearbyPlaces(args, ctx.session, fx);
       case 'get_hotel_details':
-        return handleGetHotelDetails(args, ctx.session);
+        return await handleGetHotelDetails(args, ctx.session, fx);
       case 'compare_hotels':
-        return handleCompareHotels(args, ctx.session);
+        return await handleCompareHotels(args, ctx.session, fx);
       case 'get_more_hotels':
-        return handleGetMoreHotels(args, ctx.session);
+        return await handleGetMoreHotels(args, ctx.session, fx);
       case 'search_by_vibe':
-        return handleSearchByVibe(args, ctx.session);
+        return await handleSearchByVibe(args, ctx.session, fx);
       case 'open_booking_builder':
-        return handleOpenBookingBuilder(args, ctx.session);
+        return await handleOpenBookingBuilder(args, ctx.session, fx);
       default:
         return {
           name: call.name,

@@ -45,9 +45,9 @@ export interface AgentResponse {
  * Явные серверные инструменты AI-агента над локальной SQLite БД
  */
 export const AGENT_TOOLS = {
-  search_hotels: (args: HotelSearchParams): Hotel[] => searchHotels(args),
-  search_city_events: (args: EventSearchParams): CityEvent[] => searchCityEvents(args),
-  get_hotel_by_id: (id: number): Hotel | null => getHotelById(id),
+  search_hotels: (args: HotelSearchParams): Promise<Hotel[]> => searchHotels(args),
+  search_city_events: (args: EventSearchParams): Promise<CityEvent[]> => searchCityEvents(args),
+  get_hotel_by_id: (id: number): Promise<Hotel | null> => getHotelById(id),
   get_all_countries: () => getAllCountries(),
 };
 

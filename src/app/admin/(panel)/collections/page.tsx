@@ -13,13 +13,15 @@ import TravelStoriesAdmin from '@/components/admin/stories/TravelStoriesAdmin';
 
 async function AdminCollectionsContent() {
   const admin = await requireAdminPage();
-  const stories = listStoriesV2();
-  const highlights = listHighlightsV2();
-  const collections = listCollectionsV2();
-  const media = listStoryMedia();
-  const analytics = getStoriesAnalyticsReport(30);
-  const settings = getStoriesModuleSettings();
-  const countries = getAllCountries();
+  const [stories, highlights, collections, media, analytics, settings, countries] = await Promise.all([
+    listStoriesV2(),
+    listHighlightsV2(),
+    listCollectionsV2(),
+    listStoryMedia(),
+    getStoriesAnalyticsReport(30),
+    getStoriesModuleSettings(),
+    getAllCountries(),
+  ]);
 
   return (
     <TravelStoriesAdmin

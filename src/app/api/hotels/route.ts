@@ -31,7 +31,7 @@ export async function GET(req: NextRequest) {
     limit: sp.get('limit') ? Number(sp.get('limit')) : 5000,
   };
 
-  const hotels = searchHotels(params);
+  const hotels = await searchHotels(params);
   return NextResponse.json(
     { hotels, count: hotels.length },
     { headers: { 'Cache-Control': 'no-store' } }

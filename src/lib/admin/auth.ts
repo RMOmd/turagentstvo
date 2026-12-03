@@ -33,7 +33,7 @@ export {
 };
 
 export async function getAdminFromCookies(): Promise<AdminUser | null> {
-  ensureAdminSeeded();
+  await ensureAdminSeeded();
   const cookieStore = await cookies();
   return getAdminBySessionToken(cookieStore.get(ADMIN_SESSION_COOKIE)?.value);
 }
@@ -61,7 +61,7 @@ export async function requireAdminApi(opts?: {
   requireSuperadmin?: boolean;
 }): Promise<{ admin: AdminUser; error?: never } | { admin?: never; error: NextResponse }> {
   const cookieStore = await cookies();
-  const check = checkAdminAccessByToken(cookieStore.get(ADMIN_SESSION_COOKIE)?.value, opts);
+  const check = await checkAdminAccessByToken(cookieStore.get(ADMIN_SESSION_COOKIE)?.value, opts);
   if (!check.ok) {
     return { error: NextResponse.json({ error: check.error }, { status: check.status }) };
   }

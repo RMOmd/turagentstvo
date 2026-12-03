@@ -4,6 +4,7 @@ import {
   addStoryToCollectionV2,
   checkStoryPermission,
   getCollectionV2ById,
+  getStoriesModuleSettings,
   removeStoryFromCollectionV2,
   reorderCollectionStoriesV2,
 } from '@/lib/stories-v2-repo';
@@ -15,7 +16,7 @@ export async function POST(
   const auth = await requireAdminApi();
   if (auth.error) return auth.error;
 
-  const permCol = checkStoryPermission(auth.admin.role, 'collections');
+  const permCol = checkStoryPermission(auth.admin.role, 'collections', await getStoriesModuleSettings());
   if (!permCol.allowed) {
     return NextResponse.json({ error: permCol.reason }, { status: 403 });
   }
@@ -29,12 +30,12 @@ export async function POST(
     return NextResponse.json({ error: 'Требуются корректные collectionId и storyId' }, { status: 400 });
   }
 
-  const ok = addStoryToCollectionV2(collectionId, storyId);
+  const ok = await addStoryToCollectionV2(collectionId, storyId);
   if (!ok) {
     return NextResponse.json({ error: 'Collection или Story не найдены' }, { status: 404 });
   }
 
-  return NextResponse.json(getCollectionV2ById(collectionId), { headers: { 'Cache-Control': 'no-store' } });
+  return NextResponse.json(await getCollectionV2ById(collectionId), { headers: { 'Cache-Control': 'no-store' } });
 }
 
 export async function PATCH(
@@ -44,7 +45,7 @@ export async function PATCH(
   const auth = await requireAdminApi();
   if (auth.error) return auth.error;
 
-  const permCol = checkStoryPermission(auth.admin.role, 'collections');
+  const permCol = checkStoryPermission(auth.admin.role, 'collections', await getStoriesModuleSettings());
   if (!permCol.allowed) {
     return NextResponse.json({ error: permCol.reason }, { status: 403 });
   }
@@ -56,8 +57,8 @@ export async function PATCH(
     return NextResponse.json({ error: 'Требуется массив orderedStoryIds' }, { status: 400 });
   }
 
-  reorderCollectionStoriesV2(collectionId, body.orderedStoryIds.map(Number));
-  return NextResponse.json(getCollectionV2ById(collectionId), { headers: { 'Cache-Control': 'no-store' } });
+  await reorderCollectionStoriesV2(collectionId, body.orderedStoryIds.map(Number));
+  return NextResponse.json(await getCollectionV2ById(collectionId), { headers: { 'Cache-Control': 'no-store' } });
 }
 
 export async function DELETE(
@@ -67,7 +68,7 @@ export async function DELETE(
   const auth = await requireAdminApi();
   if (auth.error) return auth.error;
 
-  const permCol = checkStoryPermission(auth.admin.role, 'collections');
+  const permCol = checkStoryPermission(auth.admin.role, 'collections', await getStoriesModuleSettings());
   if (!permCol.allowed) {
     return NextResponse.json({ error: permCol.reason }, { status: 403 });
   }
@@ -82,6 +83,6 @@ export async function DELETE(
     return NextResponse.json({ error: 'Требуются корректные collectionId и storyId' }, { status: 400 });
   }
 
-  removeStoryFromCollectionV2(collectionId, storyId);
-  return NextResponse.json(getCollectionV2ById(collectionId), { headers: { 'Cache-Control': 'no-store' } });
+  await removeStoryFromCollectionV2(collectionId, storyId);
+  return NextResponse.json(await getCollectionV2ById(collectionId), { headers: { 'Cache-Control': 'no-store' } });
 }

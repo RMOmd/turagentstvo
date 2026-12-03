@@ -1,17 +1,21 @@
 import crypto from 'node:crypto';
-import { getDb, resolveDbPath } from '@/lib/db';
+import { getAppDb, isPostgresDriver, resolveDbPath } from '@/lib/db';
 import type { AdminRole, AdminUser } from '@/types/admin';
 
 export const ADMIN_SESSION_COOKIE = 'aeroroute_admin_session';
 export const MIN_ADMIN_PASSWORD_LENGTH = 12;
 const SESSION_TTL_DAYS = 7;
 
-let adminSeedCheckedPath: string | null = null;
-let missingSeedWarnedPath: string | null = null;
+let adminSeedCheckedTarget: string | null = null;
+let missingSeedWarnedTarget: string | null = null;
+
+function currentTargetKey(): string {
+  return isPostgresDriver() ? 'postgres' : resolveDbPath();
+}
 
 export function resetAdminSeedCheckForTests(): void {
-  adminSeedCheckedPath = null;
-  missingSeedWarnedPath = null;
+  adminSeedCheckedTarget = null;
+  missingSeedWarnedTarget = null;
 }
 
 export function hashPassword(password: string): string {
@@ -36,14 +40,14 @@ export function verifyPassword(password: string, stored: string): boolean {
   }
 }
 
-export function ensureAdminSeeded(): void {
-  const dbPath = resolveDbPath();
-  if (adminSeedCheckedPath === dbPath) return;
+export async function ensureAdminSeeded(): Promise<void> {
+  const target = currentTargetKey();
+  if (adminSeedCheckedTarget === target) return;
 
-  const db = getDb();
-  const row = db.prepare('SELECT COUNT(*) as cnt FROM admin_users').get() as { cnt: number };
+  const db = await getAppDb();
+  const row = await db.get<{ cnt: number }>('SELECT COUNT(*) as cnt FROM admin_users');
   if ((row?.cnt ?? 0) > 0) {
-    adminSeedCheckedPath = dbPath;
+    adminSeedCheckedTarget = target;
     return;
   }
 
@@ -52,8 +56,8 @@ export function ensureAdminSeeded(): void {
   const name = process.env.INITIAL_ADMIN_NAME?.trim() || 'Главный администратор';
 
   if (!email || !password) {
-    if (missingSeedWarnedPath !== dbPath) {
-      missingSeedWarnedPath = dbPath;
+    if (missingSeedWarnedTarget !== target) {
+      missingSeedWarnedTarget = target;
       console.warn(
         '[admin/auth] Таблица admin_users пуста, а INITIAL_ADMIN_EMAIL / INITIAL_ADMIN_PASSWORD не заданы. ' +
           'Первый суперадмин не создан. Задайте эти переменные окружения или выполните: ' +
@@ -64,8 +68,8 @@ export function ensureAdminSeeded(): void {
   }
 
   if (password.length < MIN_ADMIN_PASSWORD_LENGTH) {
-    if (missingSeedWarnedPath !== dbPath) {
-      missingSeedWarnedPath = dbPath;
+    if (missingSeedWarnedTarget !== target) {
+      missingSeedWarnedTarget = target;
       console.warn(
         `[admin/auth] INITIAL_ADMIN_PASSWORD слишком короткий (требуется минимум ${MIN_ADMIN_PASSWORD_LENGTH} символов). Суперадмин не создан.`
       );
@@ -74,12 +78,14 @@ export function ensureAdminSeeded(): void {
   }
 
   const now = new Date().toISOString();
-  db.prepare(
-    `INSERT OR IGNORE INTO admin_users (email, name, password_hash, role, is_active, created_at)
-     VALUES (?, ?, ?, 'superadmin', 1, ?)`
-  ).run(email, name, hashPassword(password), now);
+  await db.run(
+    `INSERT INTO admin_users (email, name, password_hash, role, is_active, created_at)
+     VALUES (?, ?, ?, 'superadmin', 1, ?)
+     ON CONFLICT (email) DO NOTHING`,
+    [email, name, hashPassword(password), now]
+  );
 
-  adminSeedCheckedPath = dbPath;
+  adminSeedCheckedTarget = target;
 }
 
 export function mapAdminUser(row: Record<string, unknown>): AdminUser {
@@ -94,69 +100,67 @@ export function mapAdminUser(row: Record<string, unknown>): AdminUser {
   };
 }
 
-export function listAdminUsers(): AdminUser[] {
-  ensureAdminSeeded();
-  const db = getDb();
-  const rows = db
-    .prepare(
-      `SELECT id, email, name, role, is_active, last_login_at, created_at
-       FROM admin_users
-       ORDER BY id ASC`
-    )
-    .all() as Record<string, unknown>[];
+export async function listAdminUsers(): Promise<AdminUser[]> {
+  await ensureAdminSeeded();
+  const db = await getAppDb();
+  const rows = await db.query<Record<string, unknown>>(
+    `SELECT id, email, name, role, is_active, last_login_at, created_at
+     FROM admin_users
+     ORDER BY id ASC`
+  );
   return rows.map(mapAdminUser);
 }
 
-export function createAdminSession(adminId: number): { token: string; expiresAt: string } {
-  const db = getDb();
+export async function createAdminSession(adminId: number): Promise<{ token: string; expiresAt: string }> {
+  const db = await getAppDb();
   const token = crypto.randomBytes(32).toString('hex');
   const now = new Date();
   const expires = new Date(now.getTime() + SESSION_TTL_DAYS * 86_400_000);
   const nowIso = now.toISOString();
   const expiresAt = expires.toISOString();
 
-  db.prepare('DELETE FROM admin_sessions WHERE expires_at <= ?').run(nowIso);
-  db.prepare(
+  await db.run('DELETE FROM admin_sessions WHERE expires_at <= ?', [nowIso]);
+  await db.run(
     `INSERT INTO admin_sessions (id, admin_id, expires_at, created_at)
-     VALUES (?, ?, ?, ?)`
-  ).run(token, adminId, expiresAt, nowIso);
-  db.prepare('UPDATE admin_users SET last_login_at = ? WHERE id = ?').run(nowIso, adminId);
+     VALUES (?, ?, ?, ?)`,
+    [token, adminId, expiresAt, nowIso]
+  );
+  await db.run('UPDATE admin_users SET last_login_at = ? WHERE id = ?', [nowIso, adminId]);
 
   return { token, expiresAt };
 }
 
-export function deleteAdminSession(token: string | undefined): void {
+export async function deleteAdminSession(token: string | undefined): Promise<void> {
   if (!token) return;
-  const db = getDb();
-  db.prepare('DELETE FROM admin_sessions WHERE id = ?').run(token);
+  const db = await getAppDb();
+  await db.run('DELETE FROM admin_sessions WHERE id = ?', [token]);
 }
 
-export function getAdminBySessionToken(token: string | undefined): AdminUser | null {
-  ensureAdminSeeded();
+export async function getAdminBySessionToken(token: string | undefined): Promise<AdminUser | null> {
+  await ensureAdminSeeded();
   if (!token || token.length < 32) return null;
 
-  const db = getDb();
+  const db = await getAppDb();
   const nowIso = new Date().toISOString();
-  db.prepare('DELETE FROM admin_sessions WHERE expires_at <= ?').run(nowIso);
+  await db.run('DELETE FROM admin_sessions WHERE expires_at <= ?', [nowIso]);
 
-  const row = db
-    .prepare(
-      `SELECT u.id, u.email, u.name, u.role, u.is_active, u.last_login_at, u.created_at
-       FROM admin_sessions s
-       JOIN admin_users u ON u.id = s.admin_id
-       WHERE s.id = ? AND s.expires_at > ? AND u.is_active = 1
-       LIMIT 1`
-    )
-    .get(token, nowIso) as Record<string, unknown> | undefined;
+  const row = await db.get<Record<string, unknown>>(
+    `SELECT u.id, u.email, u.name, u.role, u.is_active, u.last_login_at, u.created_at
+     FROM admin_sessions s
+     JOIN admin_users u ON u.id = s.admin_id
+     WHERE s.id = ? AND s.expires_at > ? AND u.is_active = 1
+     LIMIT 1`,
+    [token, nowIso]
+  );
 
   return row ? mapAdminUser(row) : null;
 }
 
-export function checkAdminAccessByToken(
+export async function checkAdminAccessByToken(
   token: string | undefined,
   opts?: { requireSuperadmin?: boolean }
-): { ok: true; admin: AdminUser } | { ok: false; status: 401 | 403; error: string } {
-  const admin = getAdminBySessionToken(token);
+): Promise<{ ok: true; admin: AdminUser } | { ok: false; status: 401 | 403; error: string }> {
+  const admin = await getAdminBySessionToken(token);
   if (!admin) {
     return { ok: false, status: 401, error: 'Unauthorized' };
   }

@@ -8,7 +8,7 @@ export async function GET(req: NextRequest) {
 
   const daysRaw = Number(req.nextUrl.searchParams.get('days') ?? 30);
   const days = Number.isFinite(daysRaw) ? daysRaw : 30;
-  const report = getStoriesAnalyticsReport(days);
+  const report = await getStoriesAnalyticsReport(days);
 
   return NextResponse.json(report, { headers: { 'Cache-Control': 'no-store' } });
 }

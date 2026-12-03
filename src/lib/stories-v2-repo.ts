@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { getDb } from './db';
+import { getAppDb, type AppDb } from './db';
 import { cleanText } from './text-clean';
 import { ensureStoriesSeeded } from './stories-repo';
 import { resolveSafeUploadFilePath, resolveUploadsDir } from './uploads';
@@ -147,12 +147,15 @@ function parseEndMs(value: string | null | undefined): number | null {
   return Number.isFinite(ts) ? ts : null;
 }
 
-export function isStoryActiveInFeed(row: {
-  status: string;
-  show_in_active_feed: number;
-  active_from: string | null;
-  active_until: string | null;
-}, nowMs = Date.now()): boolean {
+export function isStoryActiveInFeed(
+  row: {
+    status: string;
+    show_in_active_feed: number;
+    active_from: string | null;
+    active_until: string | null;
+  },
+  nowMs = Date.now()
+): boolean {
   if (Number(row.show_in_active_feed) !== 1) return false;
   if (row.status !== 'published' && row.status !== 'scheduled') return false;
   const fromMs = parseStartMs(row.active_from);
@@ -163,10 +166,13 @@ export function isStoryActiveInFeed(row: {
   return true;
 }
 
-export function isStoryVisibleInsideCollectionOrHighlight(row: {
-  status: string;
-  active_from: string | null;
-}, nowMs = Date.now()): boolean {
+export function isStoryVisibleInsideCollectionOrHighlight(
+  row: {
+    status: string;
+    active_from: string | null;
+  },
+  nowMs = Date.now()
+): boolean {
   if (row.status === 'draft' || row.status === 'archived') return false;
   if (row.status === 'scheduled') {
     const fromMs = parseStartMs(row.active_from);
@@ -175,8 +181,13 @@ export function isStoryVisibleInsideCollectionOrHighlight(row: {
   return true;
 }
 
-function makeUniqueSlug(table: 'stories' | 'highlights' | 'collections', raw: string | undefined, fallbackPrefix: string, excludeId?: number): string {
-  const db = getDb();
+async function makeUniqueSlug(
+  db: AppDb,
+  table: 'stories' | 'highlights' | 'collections',
+  raw: string | undefined,
+  fallbackPrefix: string,
+  excludeId?: number
+): Promise<string> {
   const base =
     cleanText(raw)
       .toLowerCase()
@@ -187,18 +198,19 @@ function makeUniqueSlug(table: 'stories' | 'highlights' | 'collections', raw: st
   let n = 1;
   while (true) {
     const hit = excludeId
-      ? (db.prepare(`SELECT 1 FROM ${table} WHERE slug = ? AND id != ?`).get(slug, excludeId) as unknown)
-      : (db.prepare(`SELECT 1 FROM ${table} WHERE slug = ?`).get(slug) as unknown);
+      ? await db.get(`SELECT 1 FROM ${table} WHERE slug = ? AND id != ?`, [slug, excludeId])
+      : await db.get(`SELECT 1 FROM ${table} WHERE slug = ?`, [slug]);
     if (!hit) return slug;
     slug = `${base}-${++n}`;
   }
 }
 
-export function getStoriesModuleSettings(): StoriesModuleSettings {
-  const db = getDb();
-  const row = db
-    .prepare('SELECT value_json FROM stories_module_settings WHERE key = ? LIMIT 1')
-    .get('config') as { value_json: string } | undefined;
+export async function getStoriesModuleSettings(): Promise<StoriesModuleSettings> {
+  const db = await getAppDb();
+  const row = await db.get<{ value_json: string }>(
+    'SELECT value_json FROM stories_module_settings WHERE key = ? LIMIT 1',
+    ['config']
+  );
   if (!row) return { ...DEFAULT_STORIES_SETTINGS };
   const parsed = safeParseJson<Partial<StoriesModuleSettings>>(row.value_json, {});
   return {
@@ -212,10 +224,10 @@ export function getStoriesModuleSettings(): StoriesModuleSettings {
   };
 }
 
-export function updateStoriesModuleSettings(
+export async function updateStoriesModuleSettings(
   patch: Partial<StoriesModuleSettings>
-): StoriesModuleSettings {
-  const current = getStoriesModuleSettings();
+): Promise<StoriesModuleSettings> {
+  const current = await getStoriesModuleSettings();
   const next: StoriesModuleSettings = {
     editor_can_publish:
       patch.editor_can_publish !== undefined ? Boolean(patch.editor_can_publish) : current.editor_can_publish,
@@ -238,20 +250,21 @@ export function updateStoriesModuleSettings(
         ? Math.min(100, Math.max(5, Math.round(Number(patch.max_video_mb) || 40)))
         : current.max_video_mb,
   };
-  const db = getDb();
+  const db = await getAppDb();
   const now = new Date().toISOString();
-  db.prepare(
+  await db.run(
     `INSERT INTO stories_module_settings (key, value_json, updated_at)
      VALUES ('config', ?, ?)
-     ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
-  ).run(JSON.stringify(next), now);
+     ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+    [JSON.stringify(next), now]
+  );
   return next;
 }
 
 export function checkStoryPermission(
   role: AdminRole,
   action: 'publish' | 'delete' | 'collections' | 'settings',
-  settings = getStoriesModuleSettings()
+  settings: StoriesModuleSettings = DEFAULT_STORIES_SETTINGS
 ): { allowed: boolean; reason?: string } {
   if (role === 'superadmin') return { allowed: true };
   if (action === 'settings') {
@@ -309,25 +322,42 @@ function mapMediaRow(row: Record<string, unknown>, usageCount = 0): StoryMediaRe
   };
 }
 
-export function registerStoryMedia(input: CreateStoryMediaInput, adminId: number | null): StoryMediaRecord {
-  const db = getDb();
+export async function getMediaUsageCount(mediaId: number): Promise<number> {
+  const db = await getAppDb();
+  const sCnt = (await db.get<{ c: number }>('SELECT COUNT(*) as c FROM stories WHERE media_id = ?', [mediaId]))?.c ?? 0;
+  const hCnt = (await db.get<{ c: number }>('SELECT COUNT(*) as c FROM highlights WHERE cover_media_id = ?', [mediaId]))?.c ?? 0;
+  const cCnt = (await db.get<{ c: number }>('SELECT COUNT(*) as c FROM collections WHERE cover_media_id = ?', [mediaId]))?.c ?? 0;
+  return Number(sCnt) + Number(hCnt) + Number(cCnt);
+}
+
+export async function getStoryMediaById(id: number): Promise<StoryMediaRecord | null> {
+  const db = await getAppDb();
+  const row = await db.get<Record<string, unknown>>('SELECT * FROM story_media WHERE id = ?', [id]);
+  if (!row) return null;
+  return mapMediaRow(row, await getMediaUsageCount(id));
+}
+
+export async function registerStoryMedia(
+  input: CreateStoryMediaInput,
+  adminId: number | null
+): Promise<StoryMediaRecord> {
+  const db = await getAppDb();
   const now = new Date().toISOString();
   const alt = normalizeLocalizedText(input.alt_text);
-  const existing = db
-    .prepare('SELECT * FROM story_media WHERE storage_key = ? LIMIT 1')
-    .get(input.storage_key) as Record<string, unknown> | undefined;
+  const existing = await db.get<Record<string, unknown>>(
+    'SELECT * FROM story_media WHERE storage_key = ? LIMIT 1',
+    [input.storage_key]
+  );
   if (existing) {
-    return mapMediaRow(existing, getMediaUsageCount(Number(existing.id)));
+    return mapMediaRow(existing, await getMediaUsageCount(Number(existing.id)));
   }
-  const res = db
-    .prepare(
-      `INSERT INTO story_media (
-        storage_key, media_url, media_type, mime_type, file_size, width, height,
-        duration_seconds, poster_storage_key, poster_url, alt_text_json,
-        focal_point_x, focal_point_y, created_by, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .run(
+  const res = await db.run(
+    `INSERT INTO story_media (
+      storage_key, media_url, media_type, mime_type, file_size, width, height,
+      duration_seconds, poster_storage_key, poster_url, alt_text_json,
+      focal_point_x, focal_point_y, created_by, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
       input.storage_key,
       cleanText(input.media_url),
       input.media_type,
@@ -342,30 +372,29 @@ export function registerStoryMedia(input: CreateStoryMediaInput, adminId: number
       Math.min(100, Math.max(0, Number(input.focal_point_x ?? 50))),
       Math.min(100, Math.max(0, Number(input.focal_point_y ?? 50))),
       adminId,
-      now
-    );
-  return getStoryMediaById(Number(res.lastInsertRowid))!;
+      now,
+    ]
+  );
+  return (await getStoryMediaById(Number(res.lastInsertRowid)))!;
 }
 
-export function ensureUrlMediaRecord(
+export async function ensureUrlMediaRecord(
   rawUrl: string,
   mediaType: StoryMediaType = 'image',
   adminId: number | null = null,
   posterUrl?: string | null
-): number | null {
+): Promise<number | null> {
   const url = cleanText(rawUrl);
   if (!url) return null;
-  const db = getDb();
-  const byUrl = db.prepare('SELECT id FROM story_media WHERE media_url = ? LIMIT 1').get(url) as
-    | { id: number }
-    | undefined;
+  const db = await getAppDb();
+  const byUrl = await db.get<{ id: number }>('SELECT id FROM story_media WHERE media_url = ? LIMIT 1', [url]);
   if (byUrl) return byUrl.id;
 
   const storageKey = url.startsWith('/uploads/')
     ? url.replace(/^\/uploads\//, '')
     : `url:${crypto.createHash('sha1').update(url).digest('hex')}`;
   const mime = mediaType === 'video' ? 'video/mp4' : 'image/jpeg';
-  const created = registerStoryMedia(
+  const created = await registerStoryMedia(
     {
       storage_key: storageKey,
       media_url: url,
@@ -379,23 +408,12 @@ export function ensureUrlMediaRecord(
   return created.id;
 }
 
-export function getMediaUsageCount(mediaId: number): number {
-  const db = getDb();
-  const sCnt = (db.prepare('SELECT COUNT(*) as c FROM stories WHERE media_id = ?').get(mediaId) as { c: number }).c;
-  const hCnt = (db.prepare('SELECT COUNT(*) as c FROM highlights WHERE cover_media_id = ?').get(mediaId) as { c: number }).c;
-  const cCnt = (db.prepare('SELECT COUNT(*) as c FROM collections WHERE cover_media_id = ?').get(mediaId) as { c: number }).c;
-  return Number(sCnt) + Number(hCnt) + Number(cCnt);
-}
-
-export function getStoryMediaById(id: number): StoryMediaRecord | null {
-  const db = getDb();
-  const row = db.prepare('SELECT * FROM story_media WHERE id = ?').get(id) as Record<string, unknown> | undefined;
-  return row ? mapMediaRow(row, getMediaUsageCount(id)) : null;
-}
-
-export function listStoryMedia(opts?: { type?: StoryMediaType; search?: string }): StoryMediaRecord[] {
-  ensureStoriesSeeded();
-  const db = getDb();
+export async function listStoryMedia(opts?: {
+  type?: StoryMediaType;
+  search?: string;
+}): Promise<StoryMediaRecord[]> {
+  await ensureStoriesSeeded();
+  const db = await getAppDb();
   const clauses: string[] = [];
   const params: Array<string> = [];
   if (opts?.type === 'image' || opts?.type === 'video') {
@@ -403,22 +421,21 @@ export function listStoryMedia(opts?: { type?: StoryMediaType; search?: string }
     params.push(opts.type);
   }
   if (opts?.search?.trim()) {
-    clauses.push('(m.media_url LIKE ? OR m.storage_key LIKE ? OR m.alt_text_json LIKE ?)');
+    clauses.push('(LOWER(m.media_url) LIKE LOWER(?) OR LOWER(m.storage_key) LIKE LOWER(?) OR LOWER(m.alt_text_json) LIKE LOWER(?))');
     const q = `%${opts.search.trim()}%`;
     params.push(q, q, q);
   }
   const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-  const rows = db
-    .prepare(
-      `SELECT m.*,
-        (SELECT COUNT(*) FROM stories s WHERE s.media_id = m.id) +
-        (SELECT COUNT(*) FROM highlights h WHERE h.cover_media_id = m.id) +
-        (SELECT COUNT(*) FROM collections c WHERE c.cover_media_id = m.id) AS usage_count
-       FROM story_media m
-       ${where}
-       ORDER BY m.created_at DESC, m.id DESC`
-    )
-    .all(...params) as Record<string, unknown>[];
+  const rows = await db.query<Record<string, unknown>>(
+    `SELECT m.*,
+      (SELECT COUNT(*) FROM stories s WHERE s.media_id = m.id) +
+      (SELECT COUNT(*) FROM highlights h WHERE h.cover_media_id = m.id) +
+      (SELECT COUNT(*) FROM collections c WHERE c.cover_media_id = m.id) AS usage_count
+     FROM story_media m
+     ${where}
+     ORDER BY m.created_at DESC, m.id DESC`,
+    params
+  );
 
   return rows.map((row) => mapMediaRow(row, Number(row.usage_count ?? 0)));
 }
@@ -426,20 +443,20 @@ export function listStoryMedia(opts?: { type?: StoryMediaType; search?: string }
 export async function deleteStoryMedia(
   id: number
 ): Promise<{ deleted: boolean; reason?: 'not_found' | 'in_use'; usage_count?: number }> {
-  const media = getStoryMediaById(id);
+  const media = await getStoryMediaById(id);
   if (!media) return { deleted: false, reason: 'not_found' };
-  const usage = getMediaUsageCount(id);
+  const usage = await getMediaUsageCount(id);
   if (usage > 0) return { deleted: false, reason: 'in_use', usage_count: usage };
 
-  const db = getDb();
-  db.prepare('DELETE FROM story_media WHERE id = ?').run(id);
+  const db = await getAppDb();
+  await db.run('DELETE FROM story_media WHERE id = ?', [id]);
 
-  // Удаляем локальные файлы только если они не используются другой записью и находятся в UPLOADS_DIR
   const safeRemove = async (key: string | null) => {
     if (!key || key.startsWith('url:') || !key.startsWith('stories/')) return;
-    const stillUsed = db
-      .prepare('SELECT 1 FROM story_media WHERE storage_key = ? OR poster_storage_key = ? LIMIT 1')
-      .get(key, key);
+    const stillUsed = await db.get(
+      'SELECT 1 FROM story_media WHERE storage_key = ? OR poster_storage_key = ? LIMIT 1',
+      [key, key]
+    );
     if (stillUsed) return;
     const resolved = resolveSafeUploadFilePath(key.split('/'));
     if (resolved) {
@@ -453,7 +470,7 @@ export async function deleteStoryMedia(
 }
 
 export async function cleanupUnusedStoryMedia(): Promise<{ deletedCount: number; freedBytes: number }> {
-  const all = listStoryMedia();
+  const all = await listStoryMedia();
   let deletedCount = 0;
   let freedBytes = 0;
   for (const item of all) {
@@ -465,21 +482,23 @@ export async function cleanupUnusedStoryMedia(): Promise<{ deletedCount: number;
       }
     }
   }
-  // Также удаляем файлы-сироты в data/uploads/stories/, не зарегистрированные ни в одной таблице
+
   const storiesDir = path.join(resolveUploadsDir(), 'stories');
   try {
     const files = await fs.readdir(storiesDir);
-    const db = getDb();
+    const db = await getAppDb();
     for (const fileName of files) {
       const url = `/uploads/stories/${fileName}`;
       const key = `stories/${fileName}`;
-      const usedInMedia = db
-        .prepare('SELECT 1 FROM story_media WHERE storage_key = ? OR poster_storage_key = ? OR media_url = ? LIMIT 1')
-        .get(key, key, url);
-      const usedInStories = db
-        .prepare('SELECT 1 FROM stories WHERE media_url = ? OR poster_url = ? LIMIT 1')
-        .get(url, url);
-      const usedInHighlights = db.prepare('SELECT 1 FROM highlights WHERE cover_url = ? LIMIT 1').get(url);
+      const usedInMedia = await db.get(
+        'SELECT 1 FROM story_media WHERE storage_key = ? OR poster_storage_key = ? OR media_url = ? LIMIT 1',
+        [key, key, url]
+      );
+      const usedInStories = await db.get(
+        'SELECT 1 FROM stories WHERE media_url = ? OR poster_url = ? LIMIT 1',
+        [url, url]
+      );
+      const usedInHighlights = await db.get('SELECT 1 FROM highlights WHERE cover_url = ? LIMIT 1', [url]);
       if (!usedInMedia && !usedInStories && !usedInHighlights) {
         const abs = path.join(storiesDir, fileName);
         const st = await fs.stat(abs).catch(() => null);
@@ -545,18 +564,17 @@ export interface StoryItemInput {
   collection_ids?: number[];
 }
 
-function fetchHotelPreviewMap(hotelIds: number[]): Map<number, LinkedHotelPreview> {
+async function fetchHotelPreviewMap(hotelIds: number[]): Promise<Map<number, LinkedHotelPreview>> {
   const map = new Map<number, LinkedHotelPreview>();
   const uniq = Array.from(new Set(hotelIds.filter((id) => Number.isInteger(id) && id > 0)));
   if (uniq.length === 0) return map;
-  const db = getDb();
+  const db = await getAppDb();
   const placeholders = uniq.map(() => '?').join(',');
-  const rows = db
-    .prepare(
-      `SELECT id, name, country, country_code, city, stars, overall_score, image_url, status, is_closed, base_price_night_rub
-       FROM hotels WHERE id IN (${placeholders})`
-    )
-    .all(...uniq) as Record<string, unknown>[];
+  const rows = await db.query<Record<string, unknown>>(
+    `SELECT id, name, country, country_code, city, stars, overall_score, image_url, status, is_closed, base_price_night_rub
+     FROM hotels WHERE id IN (${placeholders})`,
+    uniq
+  );
 
   for (const r of rows) {
     map.set(Number(r.id), {
@@ -576,49 +594,53 @@ function fetchHotelPreviewMap(hotelIds: number[]): Map<number, LinkedHotelPrevie
   return map;
 }
 
-function hydrateStories(rows: Record<string, unknown>[], opts?: { forPublic?: boolean }): StoryItemRecord[] {
+async function hydrateStories(
+  rows: Record<string, unknown>[],
+  opts?: { forPublic?: boolean }
+): Promise<StoryItemRecord[]> {
   if (rows.length === 0) return [];
-  const db = getDb();
+  const db = await getAppDb();
   const storyIds = rows.map((r) => Number(r.id));
   const placeholders = storyIds.map(() => '?').join(',');
 
-  // Links to highlights & collections
-  const hlLinks = db
-    .prepare(`SELECT story_id, highlight_id FROM highlight_stories WHERE story_id IN (${placeholders})`)
-    .all(...storyIds) as Array<{ story_id: number; highlight_id: number }>;
-  const colLinks = db
-    .prepare(`SELECT story_id, collection_id FROM collection_stories WHERE story_id IN (${placeholders})`)
-    .all(...storyIds) as Array<{ story_id: number; collection_id: number }>;
+  const hlLinks = await db.query<{ story_id: number; highlight_id: number }>(
+    `SELECT story_id, highlight_id FROM highlight_stories WHERE story_id IN (${placeholders})`,
+    storyIds
+  );
+  const colLinks = await db.query<{ story_id: number; collection_id: number }>(
+    `SELECT story_id, collection_id FROM collection_stories WHERE story_id IN (${placeholders})`,
+    storyIds
+  );
 
   const hlMap = new Map<number, number[]>();
   for (const l of hlLinks) {
-    const arr = hlMap.get(l.story_id) ?? [];
-    arr.push(l.highlight_id);
-    hlMap.set(l.story_id, arr);
+    const sid = Number(l.story_id);
+    const arr = hlMap.get(sid) ?? [];
+    arr.push(Number(l.highlight_id));
+    hlMap.set(sid, arr);
   }
   const colMap = new Map<number, number[]>();
   for (const l of colLinks) {
-    const arr = colMap.get(l.story_id) ?? [];
-    arr.push(l.collection_id);
-    colMap.set(l.story_id, arr);
+    const sid = Number(l.story_id);
+    const arr = colMap.get(sid) ?? [];
+    arr.push(Number(l.collection_id));
+    colMap.set(sid, arr);
   }
 
-  // Media metadata
   const mediaIds = Array.from(
     new Set(rows.map((r) => (r.media_id != null ? Number(r.media_id) : 0)).filter((id) => id > 0))
   );
   const mediaMap = new Map<number, Record<string, unknown>>();
   if (mediaIds.length > 0) {
     const mPh = mediaIds.map(() => '?').join(',');
-    const mRows = db.prepare(`SELECT * FROM story_media WHERE id IN (${mPh})`).all(...mediaIds) as Record<
-      string,
-      unknown
-    >[];
+    const mRows = await db.query<Record<string, unknown>>(
+      `SELECT * FROM story_media WHERE id IN (${mPh})`,
+      mediaIds
+    );
     for (const m of mRows) mediaMap.set(Number(m.id), m);
   }
 
-  // Linked hotels
-  const hotelMap = fetchHotelPreviewMap(rows.map((r) => (r.hotel_id != null ? Number(r.hotel_id) : 0)));
+  const hotelMap = await fetchHotelPreviewMap(rows.map((r) => (r.hotel_id != null ? Number(r.hotel_id) : 0)));
   const nowMs = Date.now();
   const forPublic = Boolean(opts?.forPublic);
 
@@ -722,9 +744,9 @@ export interface ListStoriesFilters {
   search?: string;
 }
 
-export function listStoriesV2(filters?: ListStoriesFilters): StoryItemRecord[] {
-  ensureStoriesSeeded();
-  const db = getDb();
+export async function listStoriesV2(filters?: ListStoriesFilters): Promise<StoryItemRecord[]> {
+  await ensureStoriesSeeded();
+  const db = await getAppDb();
   const clauses: string[] = [];
   const params: Array<string | number> = [];
 
@@ -758,42 +780,48 @@ export function listStoriesV2(filters?: ListStoriesFilters): StoryItemRecord[] {
   }
   if (filters?.search?.trim()) {
     const q = `%${filters.search.trim()}%`;
-    clauses.push('(s.internal_name LIKE ? OR s.slug LIKE ? OR s.title_json LIKE ? OR s.resort_city LIKE ?)');
+    clauses.push(
+      '(LOWER(s.internal_name) LIKE LOWER(?) OR LOWER(s.slug) LIKE LOWER(?) OR LOWER(s.title_json) LIKE LOWER(?) OR LOWER(s.resort_city) LIKE LOWER(?))'
+    );
     params.push(q, q, q, q);
   }
 
   const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-  const rows = db
-    .prepare(`SELECT s.* FROM stories s ${where} ORDER BY s.priority ASC, s.updated_at DESC, s.id DESC`)
-    .all(...params) as Record<string, unknown>[];
+  const rows = await db.query<Record<string, unknown>>(
+    `SELECT s.* FROM stories s ${where} ORDER BY s.priority ASC, s.updated_at DESC, s.id DESC`,
+    params
+  );
 
   return hydrateStories(rows, { forPublic: false });
 }
 
-export function getStoryV2ById(id: number, opts?: { forPublic?: boolean }): StoryItemRecord | null {
-  ensureStoriesSeeded();
-  const db = getDb();
-  const row = db.prepare('SELECT * FROM stories WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+export async function getStoryV2ById(
+  id: number,
+  opts?: { forPublic?: boolean }
+): Promise<StoryItemRecord | null> {
+  await ensureStoriesSeeded();
+  const db = await getAppDb();
+  const row = await db.get<Record<string, unknown>>('SELECT * FROM stories WHERE id = ?', [id]);
   if (!row) return null;
   if (opts?.forPublic) {
-    const okInFeed = isStoryActiveInFeed(row as { status: string; show_in_active_feed: number; active_from: string | null; active_until: string | null });
+    const okInFeed = isStoryActiveInFeed(
+      row as { status: string; show_in_active_feed: number; active_from: string | null; active_until: string | null }
+    );
     const inPublishedHighlight = Boolean(
-      db
-        .prepare(
-          `SELECT 1 FROM highlight_stories hs
-           JOIN highlights h ON h.id = hs.highlight_id
-           WHERE hs.story_id = ? AND h.status = 'published' LIMIT 1`
-        )
-        .get(id)
+      await db.get(
+        `SELECT 1 FROM highlight_stories hs
+         JOIN highlights h ON h.id = hs.highlight_id
+         WHERE hs.story_id = ? AND h.status = 'published' LIMIT 1`,
+        [id]
+      )
     );
     const inPublishedCollection = Boolean(
-      db
-        .prepare(
-          `SELECT 1 FROM collection_stories cs
-           JOIN collections c ON c.id = cs.collection_id
-           WHERE cs.story_id = ? AND c.status = 'published' LIMIT 1`
-        )
-        .get(id)
+      await db.get(
+        `SELECT 1 FROM collection_stories cs
+         JOIN collections c ON c.id = cs.collection_id
+         WHERE cs.story_id = ? AND c.status = 'published' LIMIT 1`,
+        [id]
+      )
     );
     if (!isStoryVisibleInsideCollectionOrHighlight(row as { status: string; active_from: string | null })) {
       return null;
@@ -802,20 +830,18 @@ export function getStoryV2ById(id: number, opts?: { forPublic?: boolean }): Stor
       return null;
     }
   }
-  return hydrateStories([row], { forPublic: Boolean(opts?.forPublic) })[0] ?? null;
+  return (await hydrateStories([row], { forPublic: Boolean(opts?.forPublic) }))[0] ?? null;
 }
 
-export function getPublicActiveFeed(): StoryItemRecord[] {
-  ensureStoriesSeeded();
-  const db = getDb();
-  const rows = db
-    .prepare(
-      `SELECT * FROM stories
-       WHERE show_in_active_feed = 1
-         AND status IN ('published', 'scheduled')
-       ORDER BY priority ASC, created_at DESC, id DESC`
-    )
-    .all() as Record<string, unknown>[];
+export async function getPublicActiveFeed(): Promise<StoryItemRecord[]> {
+  await ensureStoriesSeeded();
+  const db = await getAppDb();
+  const rows = await db.query<Record<string, unknown>>(
+    `SELECT * FROM stories
+     WHERE show_in_active_feed = 1
+       AND status IN ('published', 'scheduled')
+     ORDER BY priority ASC, created_at DESC, id DESC`
+  );
   const nowMs = Date.now();
   const visible = rows.filter((r) =>
     isStoryActiveInFeed(
@@ -826,74 +852,75 @@ export function getPublicActiveFeed(): StoryItemRecord[] {
   return hydrateStories(visible, { forPublic: true });
 }
 
-function syncStoryMemberships(
+async function syncStoryMemberships(
   storyId: number,
   highlightIds: number[] | undefined,
   collectionIds: number[] | undefined,
   now: string
-): void {
-  const db = getDb();
+): Promise<void> {
+  const db = await getAppDb();
   if (highlightIds !== undefined) {
     const uniq = Array.from(new Set(highlightIds.filter((id) => Number.isInteger(id) && id > 0)));
     const current = (
-      db.prepare('SELECT highlight_id FROM highlight_stories WHERE story_id = ?').all(storyId) as Array<{
-        highlight_id: number;
-      }>
-    ).map((r) => r.highlight_id);
+      await db.query<{ highlight_id: number }>('SELECT highlight_id FROM highlight_stories WHERE story_id = ?', [
+        storyId,
+      ])
+    ).map((r) => Number(r.highlight_id));
     for (const hid of current) {
       if (!uniq.includes(hid)) {
-        db.prepare('DELETE FROM highlight_stories WHERE story_id = ? AND highlight_id = ?').run(storyId, hid);
+        await db.run('DELETE FROM highlight_stories WHERE story_id = ? AND highlight_id = ?', [storyId, hid]);
       }
     }
     for (const hid of uniq) {
-      const exists = db.prepare('SELECT 1 FROM highlights WHERE id = ?').get(hid);
+      const exists = await db.get('SELECT 1 FROM highlights WHERE id = ?', [hid]);
       if (!exists) continue;
-      const maxOrder =
-        (
-          db.prepare('SELECT MAX(sort_order) as m FROM highlight_stories WHERE highlight_id = ?').get(hid) as {
-            m: number | null;
-          }
-        ).m ?? 0;
-      db.prepare(
-        `INSERT OR IGNORE INTO highlight_stories (highlight_id, story_id, sort_order, added_at)
-         VALUES (?, ?, ?, ?)`
-      ).run(hid, storyId, maxOrder + 10, now);
+      const maxRow = await db.get<{ m: number | null }>(
+        'SELECT MAX(sort_order) as m FROM highlight_stories WHERE highlight_id = ?',
+        [hid]
+      );
+      const maxOrder = maxRow?.m ?? 0;
+      await db.run(
+        `INSERT INTO highlight_stories (highlight_id, story_id, sort_order, added_at)
+         VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+        [hid, storyId, maxOrder + 10, now]
+      );
     }
   }
 
   if (collectionIds !== undefined) {
     const uniq = Array.from(new Set(collectionIds.filter((id) => Number.isInteger(id) && id > 0)));
     const current = (
-      db.prepare('SELECT collection_id FROM collection_stories WHERE story_id = ?').all(storyId) as Array<{
-        collection_id: number;
-      }>
-    ).map((r) => r.collection_id);
+      await db.query<{ collection_id: number }>(
+        'SELECT collection_id FROM collection_stories WHERE story_id = ?',
+        [storyId]
+      )
+    ).map((r) => Number(r.collection_id));
     for (const cid of current) {
       if (!uniq.includes(cid)) {
-        db.prepare('DELETE FROM collection_stories WHERE story_id = ? AND collection_id = ?').run(storyId, cid);
+        await db.run('DELETE FROM collection_stories WHERE story_id = ? AND collection_id = ?', [storyId, cid]);
       }
     }
     for (const cid of uniq) {
-      const exists = db.prepare('SELECT 1 FROM collections WHERE id = ?').get(cid);
+      const exists = await db.get('SELECT 1 FROM collections WHERE id = ?', [cid]);
       if (!exists) continue;
-      const maxOrder =
-        (
-          db.prepare('SELECT MAX(sort_order) as m FROM collection_stories WHERE collection_id = ?').get(cid) as {
-            m: number | null;
-          }
-        ).m ?? 0;
-      db.prepare(
-        `INSERT OR IGNORE INTO collection_stories (collection_id, story_id, sort_order, added_at)
-         VALUES (?, ?, ?, ?)`
-      ).run(cid, storyId, maxOrder + 10, now);
+      const maxRow = await db.get<{ m: number | null }>(
+        'SELECT MAX(sort_order) as m FROM collection_stories WHERE collection_id = ?',
+        [cid]
+      );
+      const maxOrder = maxRow?.m ?? 0;
+      await db.run(
+        `INSERT INTO collection_stories (collection_id, story_id, sort_order, added_at)
+         VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+        [cid, storyId, maxOrder + 10, now]
+      );
     }
   }
 }
 
-export function createStoryV2(input: StoryItemInput, adminId: number | null): StoryItemRecord {
-  const db = getDb();
+export async function createStoryV2(input: StoryItemInput, adminId: number | null): Promise<StoryItemRecord> {
+  const db = await getAppDb();
   const now = new Date().toISOString();
-  const settings = getStoriesModuleSettings();
+  const settings = await getStoriesModuleSettings();
   const title = normalizeLocalizedText(input.title);
   const subtitle = normalizeLocalizedText(input.subtitle);
   const description = normalizeLocalizedText(input.description);
@@ -909,25 +936,23 @@ export function createStoryV2(input: StoryItemInput, adminId: number | null): St
   const mediaId =
     input.media_id && Number.isInteger(input.media_id)
       ? input.media_id
-      : ensureUrlMediaRecord(mediaUrl, mediaType, adminId, posterUrl);
+      : await ensureUrlMediaRecord(mediaUrl, mediaType, adminId, posterUrl);
 
-  const slug = makeUniqueSlug('stories', input.slug || title.en || title.ru, 'story');
+  const slug = await makeUniqueSlug(db, 'stories', input.slug || title.en || title.ru, 'story');
   const ctaUrl = safeStoryActionUrl(input.cta_url);
   const offerUrl = safeStoryActionUrl(input.offer_url);
 
-  const res = db
-    .prepare(
-      `INSERT INTO stories (
-        slug, internal_name, title_json, subtitle_json, description_json, caption_json, badge_json, bullets_json,
-        content_type, media_type, media_id, media_url, poster_url, text_position,
-        status, show_in_active_feed, active_from, active_until, timezone, priority, photo_duration_seconds,
-        hotel_id, country_code, resort_city, region,
-        offer_title_json, offer_price, offer_currency, offer_date_from, offer_date_to,
-        offer_nights, offer_guests, offer_board, offer_valid_from, offer_valid_until, offer_url,
-        cta_type, cta_label_json, cta_url, filter_json, created_by, updated_by, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .run(
+  const res = await db.run(
+    `INSERT INTO stories (
+      slug, internal_name, title_json, subtitle_json, description_json, caption_json, badge_json, bullets_json,
+      content_type, media_type, media_id, media_url, poster_url, text_position,
+      status, show_in_active_feed, active_from, active_until, timezone, priority, photo_duration_seconds,
+      hotel_id, country_code, resort_city, region,
+      offer_title_json, offer_price, offer_currency, offer_date_from, offer_date_to,
+      offer_nights, offer_guests, offer_board, offer_valid_from, offer_valid_until, offer_url,
+      cta_type, cta_label_json, cta_url, filter_json, created_by, updated_by, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
       slug,
       cleanText(input.internal_name) || title.ru || slug,
       JSON.stringify(title),
@@ -971,33 +996,34 @@ export function createStoryV2(input: StoryItemInput, adminId: number | null): St
       adminId,
       adminId,
       now,
-      now
-    );
+      now,
+    ]
+  );
 
   const storyId = Number(res.lastInsertRowid);
-  syncStoryMemberships(storyId, input.highlight_ids, input.collection_ids, now);
+  await syncStoryMemberships(storyId, input.highlight_ids, input.collection_ids, now);
 
   if (input.country_code || input.resort_city || input.region) {
-    db.prepare('INSERT INTO story_destinations (story_id, country_code, region, city) VALUES (?, ?, ?, ?)').run(
+    await db.run('INSERT INTO story_destinations (story_id, country_code, region, city) VALUES (?, ?, ?, ?)', [
       storyId,
       input.country_code ? cleanText(input.country_code).toUpperCase() : null,
       input.region ? cleanText(input.region) : null,
-      input.resort_city ? cleanText(input.resort_city) : null
-    );
+      input.resort_city ? cleanText(input.resort_city) : null,
+    ]);
   }
 
-  return getStoryV2ById(storyId)!;
+  return (await getStoryV2ById(storyId))!;
 }
 
-export function updateStoryV2(
+export async function updateStoryV2(
   id: number,
   input: Partial<StoryItemInput>,
   adminId: number | null
-): StoryItemRecord | null {
-  const existing = getStoryV2ById(id);
+): Promise<StoryItemRecord | null> {
+  const existing = await getStoryV2ById(id);
   if (!existing) return null;
 
-  const db = getDb();
+  const db = await getAppDb();
   const now = new Date().toISOString();
 
   const title = input.title ? normalizeLocalizedText(input.title) : existing.title;
@@ -1016,21 +1042,22 @@ export function updateStoryV2(
 
   const mediaUrl = input.media_url !== undefined ? cleanText(input.media_url) : existing.media_url;
   const mediaType: StoryMediaType = input.media_type ?? existing.media_type;
-  const posterUrl = input.poster_url !== undefined ? (input.poster_url ? cleanText(input.poster_url) : null) : existing.poster_url;
+  const posterUrl =
+    input.poster_url !== undefined ? (input.poster_url ? cleanText(input.poster_url) : null) : existing.poster_url;
   let mediaId = input.media_id !== undefined ? input.media_id : existing.media_id;
   if (input.media_url !== undefined && input.media_id === undefined) {
-    mediaId = ensureUrlMediaRecord(mediaUrl, mediaType, adminId, posterUrl);
+    mediaId = await ensureUrlMediaRecord(mediaUrl, mediaType, adminId, posterUrl);
   }
 
   const slug =
     input.slug && cleanText(input.slug) !== existing.slug
-      ? makeUniqueSlug('stories', input.slug, 'story', id)
+      ? await makeUniqueSlug(db, 'stories', input.slug, 'story', id)
       : existing.slug;
 
   const ctaUrl = input.cta_url !== undefined ? safeStoryActionUrl(input.cta_url) : existing.cta_url;
   const offerUrl = input.offer_url !== undefined ? safeStoryActionUrl(input.offer_url) : existing.offer_url;
 
-  db.prepare(
+  await db.run(
     `UPDATE stories SET
       slug = ?, internal_name = ?, title_json = ?, subtitle_json = ?, description_json = ?,
       caption_json = ?, badge_json = ?, bullets_json = ?, content_type = ?, media_type = ?,
@@ -1041,84 +1068,85 @@ export function updateStoryV2(
       offer_date_from = ?, offer_date_to = ?, offer_nights = ?, offer_guests = ?,
       offer_board = ?, offer_valid_from = ?, offer_valid_until = ?, offer_url = ?,
       cta_type = ?, cta_label_json = ?, cta_url = ?, filter_json = ?, updated_by = ?, updated_at = ?
-     WHERE id = ?`
-  ).run(
-    slug,
-    input.internal_name !== undefined ? cleanText(input.internal_name) : existing.internal_name,
-    JSON.stringify(title),
-    JSON.stringify(subtitle),
-    JSON.stringify(description),
-    JSON.stringify(caption),
-    JSON.stringify(badge),
-    JSON.stringify(bullets),
-    input.content_type ?? existing.content_type,
-    mediaType,
-    mediaId,
-    mediaUrl,
-    posterUrl,
-    input.text_position ?? existing.text_position,
-    input.status ?? existing.status,
-    input.show_in_active_feed !== undefined
-      ? input.show_in_active_feed === false || input.show_in_active_feed === 0
-        ? 0
-        : 1
-      : existing.show_in_active_feed,
-    input.active_from !== undefined ? input.active_from : existing.active_from,
-    input.active_until !== undefined ? input.active_until : existing.active_until,
-    input.timezone !== undefined ? cleanText(input.timezone) : existing.timezone,
-    input.priority !== undefined ? Number(input.priority) : existing.priority,
-    input.photo_duration_seconds !== undefined
-      ? Math.min(20, Math.max(3, Number(input.photo_duration_seconds)))
-      : existing.photo_duration_seconds,
-    input.hotel_id !== undefined ? input.hotel_id : existing.hotel_id,
-    input.country_code !== undefined
-      ? input.country_code
-        ? cleanText(input.country_code).toUpperCase().slice(0, 4)
-        : null
-      : existing.country_code,
-    input.resort_city !== undefined ? (input.resort_city ? cleanText(input.resort_city) : null) : existing.resort_city,
-    input.region !== undefined ? (input.region ? cleanText(input.region) : null) : existing.region,
-    offerTitle ? JSON.stringify(offerTitle) : null,
-    input.offer_price !== undefined ? (input.offer_price != null ? Number(input.offer_price) : null) : existing.offer_price,
-    input.offer_currency !== undefined ? input.offer_currency : existing.offer_currency,
-    input.offer_date_from !== undefined ? input.offer_date_from : existing.offer_date_from,
-    input.offer_date_to !== undefined ? input.offer_date_to : existing.offer_date_to,
-    input.offer_nights !== undefined ? input.offer_nights : existing.offer_nights,
-    input.offer_guests !== undefined ? input.offer_guests : existing.offer_guests,
-    input.offer_board !== undefined ? (input.offer_board ? cleanText(input.offer_board) : null) : existing.offer_board,
-    input.offer_valid_from !== undefined ? input.offer_valid_from : existing.offer_valid_from,
-    input.offer_valid_until !== undefined ? input.offer_valid_until : existing.offer_valid_until,
-    offerUrl,
-    input.cta_type ?? existing.cta_type,
-    JSON.stringify(ctaLabel),
-    ctaUrl,
-    JSON.stringify(input.filter !== undefined ? input.filter : existing.filter),
-    adminId,
-    now,
-    id
+     WHERE id = ?`,
+    [
+      slug,
+      input.internal_name !== undefined ? cleanText(input.internal_name) : existing.internal_name,
+      JSON.stringify(title),
+      JSON.stringify(subtitle),
+      JSON.stringify(description),
+      JSON.stringify(caption),
+      JSON.stringify(badge),
+      JSON.stringify(bullets),
+      input.content_type ?? existing.content_type,
+      mediaType,
+      mediaId,
+      mediaUrl,
+      posterUrl,
+      input.text_position ?? existing.text_position,
+      input.status ?? existing.status,
+      input.show_in_active_feed !== undefined
+        ? input.show_in_active_feed === false || input.show_in_active_feed === 0
+          ? 0
+          : 1
+        : existing.show_in_active_feed,
+      input.active_from !== undefined ? input.active_from : existing.active_from,
+      input.active_until !== undefined ? input.active_until : existing.active_until,
+      input.timezone !== undefined ? cleanText(input.timezone) : existing.timezone,
+      input.priority !== undefined ? Number(input.priority) : existing.priority,
+      input.photo_duration_seconds !== undefined
+        ? Math.min(20, Math.max(3, Number(input.photo_duration_seconds)))
+        : existing.photo_duration_seconds,
+      input.hotel_id !== undefined ? input.hotel_id : existing.hotel_id,
+      input.country_code !== undefined
+        ? input.country_code
+          ? cleanText(input.country_code).toUpperCase().slice(0, 4)
+          : null
+        : existing.country_code,
+      input.resort_city !== undefined ? (input.resort_city ? cleanText(input.resort_city) : null) : existing.resort_city,
+      input.region !== undefined ? (input.region ? cleanText(input.region) : null) : existing.region,
+      offerTitle ? JSON.stringify(offerTitle) : null,
+      input.offer_price !== undefined ? (input.offer_price != null ? Number(input.offer_price) : null) : existing.offer_price,
+      input.offer_currency !== undefined ? input.offer_currency : existing.offer_currency,
+      input.offer_date_from !== undefined ? input.offer_date_from : existing.offer_date_from,
+      input.offer_date_to !== undefined ? input.offer_date_to : existing.offer_date_to,
+      input.offer_nights !== undefined ? input.offer_nights : existing.offer_nights,
+      input.offer_guests !== undefined ? input.offer_guests : existing.offer_guests,
+      input.offer_board !== undefined ? (input.offer_board ? cleanText(input.offer_board) : null) : existing.offer_board,
+      input.offer_valid_from !== undefined ? input.offer_valid_from : existing.offer_valid_from,
+      input.offer_valid_until !== undefined ? input.offer_valid_until : existing.offer_valid_until,
+      offerUrl,
+      input.cta_type ?? existing.cta_type,
+      JSON.stringify(ctaLabel),
+      ctaUrl,
+      JSON.stringify(input.filter !== undefined ? input.filter : existing.filter),
+      adminId,
+      now,
+      id,
+    ]
   );
 
-  syncStoryMemberships(id, input.highlight_ids, input.collection_ids, now);
+  await syncStoryMemberships(id, input.highlight_ids, input.collection_ids, now);
 
   if (input.country_code !== undefined || input.resort_city !== undefined || input.region !== undefined) {
-    db.prepare('DELETE FROM story_destinations WHERE story_id = ?').run(id);
-    const updated = getStoryV2ById(id)!;
+    await db.run('DELETE FROM story_destinations WHERE story_id = ?', [id]);
+    const updated = (await getStoryV2ById(id))!;
     if (updated.country_code || updated.resort_city || updated.region) {
-      db.prepare('INSERT INTO story_destinations (story_id, country_code, region, city) VALUES (?, ?, ?, ?)').run(
+      await db.run('INSERT INTO story_destinations (story_id, country_code, region, city) VALUES (?, ?, ?, ?)', [
         id,
         updated.country_code,
         updated.region,
-        updated.resort_city
-      );
+        updated.resort_city,
+      ]);
     }
   }
 
   return getStoryV2ById(id);
 }
 
-export function deleteStoryV2(id: number): boolean {
-  const db = getDb();
-  const res = db.prepare('DELETE FROM stories WHERE id = ?').run(id);
+export async function deleteStoryV2(id: number): Promise<boolean> {
+  const db = await getAppDb();
+  const res = await db.run('DELETE FROM stories WHERE id = ?', [id]);
   return Number(res.changes || 0) > 0;
 }
 
@@ -1136,24 +1164,28 @@ export interface HighlightInput {
   filter?: Partial<HotelSearchParams>;
 }
 
-function hydrateHighlights(
+async function hydrateHighlights(
   rows: Record<string, unknown>[],
   opts?: { forPublic?: boolean; viewerId?: string | null }
-): HighlightRecord[] {
+): Promise<HighlightRecord[]> {
   if (rows.length === 0) return [];
-  const db = getDb();
+  const db = await getAppDb();
   const ids = rows.map((r) => Number(r.id));
   const ph = ids.map(() => '?').join(',');
 
-  const links = db
-    .prepare(
-      `SELECT hs.highlight_id, hs.story_id, s.status, s.active_from
-       FROM highlight_stories hs
-       JOIN stories s ON s.id = hs.story_id
-       WHERE hs.highlight_id IN (${ph})
-       ORDER BY hs.sort_order ASC, hs.id ASC`
-    )
-    .all(...ids) as Array<{ highlight_id: number; story_id: number; status: string; active_from: string | null }>;
+  const links = await db.query<{
+    highlight_id: number;
+    story_id: number;
+    status: string;
+    active_from: string | null;
+  }>(
+    `SELECT hs.highlight_id, hs.story_id, s.status, s.active_from
+     FROM highlight_stories hs
+     JOIN stories s ON s.id = hs.story_id
+     WHERE hs.highlight_id IN (${ph})
+     ORDER BY hs.sort_order ASC, hs.id ASC`,
+    ids
+  );
 
   const nowMs = Date.now();
   const storyIdsByHl = new Map<number, number[]>();
@@ -1161,16 +1193,18 @@ function hydrateHighlights(
     if (opts?.forPublic && !isStoryVisibleInsideCollectionOrHighlight(link, nowMs)) {
       continue;
     }
-    const list = storyIdsByHl.get(link.highlight_id) ?? [];
-    list.push(link.story_id);
-    storyIdsByHl.set(link.highlight_id, list);
+    const hid = Number(link.highlight_id);
+    const list = storyIdsByHl.get(hid) ?? [];
+    list.push(Number(link.story_id));
+    storyIdsByHl.set(hid, list);
   }
 
   const viewerMap = new Map<number, { seenIds: Set<number> }>();
   if (opts?.viewerId) {
-    const viewRows = db
-      .prepare(`SELECT highlight_id, seen_story_ids_json FROM highlight_views WHERE viewer_id = ? AND highlight_id IN (${ph})`)
-      .all(opts.viewerId, ...ids) as Array<{ highlight_id: number; seen_story_ids_json: string }>;
+    const viewRows = await db.query<{ highlight_id: number; seen_story_ids_json: string }>(
+      `SELECT highlight_id, seen_story_ids_json FROM highlight_views WHERE viewer_id = ? AND highlight_id IN (${ph})`,
+      [opts.viewerId, ...ids]
+    );
     for (const vr of viewRows) {
       const seenArr = safeParseJson<number[]>(vr.seen_story_ids_json, []);
       viewerMap.set(Number(vr.highlight_id), { seenIds: new Set(seenArr.map(Number)) });
@@ -1213,13 +1247,13 @@ function hydrateHighlights(
   return result;
 }
 
-export function listHighlightsV2(opts?: {
+export async function listHighlightsV2(opts?: {
   status?: HighlightStatus | 'all';
   forPublic?: boolean;
   viewerId?: string | null;
-}): HighlightRecord[] {
-  ensureStoriesSeeded();
-  const db = getDb();
+}): Promise<HighlightRecord[]> {
+  await ensureStoriesSeeded();
+  const db = await getAppDb();
   const clauses: string[] = [];
   const params: string[] = [];
   if (opts?.forPublic) {
@@ -1229,49 +1263,51 @@ export function listHighlightsV2(opts?: {
     params.push(opts.status);
   }
   const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-  const rows = db
-    .prepare(`SELECT * FROM highlights ${where} ORDER BY sort_order ASC, id ASC`)
-    .all(...params) as Record<string, unknown>[];
+  const rows = await db.query<Record<string, unknown>>(
+    `SELECT * FROM highlights ${where} ORDER BY sort_order ASC, id ASC`,
+    params
+  );
   return hydrateHighlights(rows, { forPublic: opts?.forPublic, viewerId: opts?.viewerId });
 }
 
-export function getHighlightV2ById(
+export async function getHighlightV2ById(
   id: number,
   opts?: { forPublic?: boolean; viewerId?: string | null }
-): { highlight: HighlightRecord; stories: StoryItemRecord[] } | null {
-  ensureStoriesSeeded();
-  const db = getDb();
-  const row = db.prepare('SELECT * FROM highlights WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+): Promise<{ highlight: HighlightRecord; stories: StoryItemRecord[] } | null> {
+  await ensureStoriesSeeded();
+  const db = await getAppDb();
+  const row = await db.get<Record<string, unknown>>('SELECT * FROM highlights WHERE id = ?', [id]);
   if (!row) return null;
   if (opts?.forPublic && String(row.status) !== 'published') return null;
 
-  const [highlight] = hydrateHighlights([row], opts);
+  const [highlight] = await hydrateHighlights([row], opts);
   if (!highlight) return null;
 
-  const storyRows = db
-    .prepare(
-      `SELECT s.* FROM highlight_stories hs
-       JOIN stories s ON s.id = hs.story_id
-       WHERE hs.highlight_id = ?
-       ORDER BY hs.sort_order ASC, hs.id ASC`
-    )
-    .all(id) as Record<string, unknown>[];
+  const storyRows = await db.query<Record<string, unknown>>(
+    `SELECT s.* FROM highlight_stories hs
+     JOIN stories s ON s.id = hs.story_id
+     WHERE hs.highlight_id = ?
+     ORDER BY hs.sort_order ASC, hs.id ASC`,
+    [id]
+  );
 
   const nowMs = Date.now();
   const filteredRows = opts?.forPublic
-    ? storyRows.filter((sr) => isStoryVisibleInsideCollectionOrHighlight(sr as { status: string; active_from: string | null }, nowMs))
+    ? storyRows.filter((sr) =>
+        isStoryVisibleInsideCollectionOrHighlight(sr as { status: string; active_from: string | null }, nowMs)
+      )
     : storyRows;
 
   if (opts?.forPublic && filteredRows.length === 0) return null;
 
   return {
     highlight,
-    stories: hydrateStories(filteredRows, { forPublic: Boolean(opts?.forPublic) }),
+    stories: await hydrateStories(filteredRows, { forPublic: Boolean(opts?.forPublic) }),
   };
 }
 
-export function createHighlightV2(input: HighlightInput, adminId: number | null): HighlightRecord {
-  const db = getDb();
+export async function createHighlightV2(input: HighlightInput, adminId: number | null): Promise<HighlightRecord> {
+  const db = await getAppDb();
   const now = new Date().toISOString();
   const title = normalizeLocalizedText(input.title);
   const description = normalizeLocalizedText(input.description);
@@ -1279,17 +1315,15 @@ export function createHighlightV2(input: HighlightInput, adminId: number | null)
   const coverMediaId =
     input.cover_media_id && Number.isInteger(input.cover_media_id)
       ? input.cover_media_id
-      : ensureUrlMediaRecord(coverUrl, 'image', adminId);
-  const slug = makeUniqueSlug('highlights', input.slug || title.en || title.ru, 'highlight');
+      : await ensureUrlMediaRecord(coverUrl, 'image', adminId);
+  const slug = await makeUniqueSlug(db, 'highlights', input.slug || title.en || title.ru, 'highlight');
 
-  const res = db
-    .prepare(
-      `INSERT INTO highlights (
-        slug, title_json, description_json, cover_media_id, cover_url, accent,
-        status, sort_order, filter_json, created_by, updated_by, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .run(
+  const res = await db.run(
+    `INSERT INTO highlights (
+      slug, title_json, description_json, cover_media_id, cover_url, accent,
+      status, sort_order, filter_json, created_by, updated_by, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
       slug,
       JSON.stringify(title),
       JSON.stringify(description),
@@ -1302,123 +1336,129 @@ export function createHighlightV2(input: HighlightInput, adminId: number | null)
       adminId,
       adminId,
       now,
-      now
-    );
+      now,
+    ]
+  );
 
-  return getHighlightV2ById(Number(res.lastInsertRowid))!.highlight;
+  return (await getHighlightV2ById(Number(res.lastInsertRowid)))!.highlight;
 }
 
-export function updateHighlightV2(
+export async function updateHighlightV2(
   id: number,
   input: Partial<HighlightInput>,
   adminId: number | null
-): HighlightRecord | null {
-  const existing = getHighlightV2ById(id)?.highlight;
+): Promise<HighlightRecord | null> {
+  const existing = (await getHighlightV2ById(id))?.highlight;
   if (!existing) return null;
-  const db = getDb();
+  const db = await getAppDb();
   const now = new Date().toISOString();
   const title = input.title ? normalizeLocalizedText(input.title) : existing.title;
   const description = input.description ? normalizeLocalizedText(input.description) : existing.description;
   const coverUrl = input.cover_url !== undefined ? cleanText(input.cover_url) : existing.cover_url;
   let coverMediaId = input.cover_media_id !== undefined ? input.cover_media_id : existing.cover_media_id;
   if (input.cover_url !== undefined && input.cover_media_id === undefined) {
-    coverMediaId = ensureUrlMediaRecord(coverUrl, 'image', adminId);
+    coverMediaId = await ensureUrlMediaRecord(coverUrl, 'image', adminId);
   }
   const slug =
     input.slug && cleanText(input.slug) !== existing.slug
-      ? makeUniqueSlug('highlights', input.slug, 'highlight', id)
+      ? await makeUniqueSlug(db, 'highlights', input.slug, 'highlight', id)
       : existing.slug;
 
-  db.prepare(
+  await db.run(
     `UPDATE highlights SET
       slug = ?, title_json = ?, description_json = ?, cover_media_id = ?,
       cover_url = ?, accent = ?, status = ?, sort_order = ?, filter_json = ?,
       updated_by = ?, updated_at = ?
-     WHERE id = ?`
-  ).run(
-    slug,
-    JSON.stringify(title),
-    JSON.stringify(description),
-    coverMediaId,
-    coverUrl,
-    input.accent ?? existing.accent,
-    input.status ?? existing.status,
-    input.sort_order !== undefined ? Number(input.sort_order) : existing.sort_order,
-    JSON.stringify(input.filter !== undefined ? input.filter : existing.filter),
-    adminId,
-    now,
-    id
+     WHERE id = ?`,
+    [
+      slug,
+      JSON.stringify(title),
+      JSON.stringify(description),
+      coverMediaId,
+      coverUrl,
+      input.accent ?? existing.accent,
+      input.status ?? existing.status,
+      input.sort_order !== undefined ? Number(input.sort_order) : existing.sort_order,
+      JSON.stringify(input.filter !== undefined ? input.filter : existing.filter),
+      adminId,
+      now,
+      id,
+    ]
   );
 
-  return getHighlightV2ById(id)?.highlight ?? null;
+  return (await getHighlightV2ById(id))?.highlight ?? null;
 }
 
-export function deleteHighlightV2(id: number): boolean {
-  const db = getDb();
-  // ON DELETE CASCADE очищает только highlight_stories; сами stories остаются в БД!
-  const res = db.prepare('DELETE FROM highlights WHERE id = ?').run(id);
+export async function deleteHighlightV2(id: number): Promise<boolean> {
+  const db = await getAppDb();
+  const res = await db.run('DELETE FROM highlights WHERE id = ?', [id]);
   return Number(res.changes || 0) > 0;
 }
 
-export function reorderHighlightsV2(orderedIds: number[], adminId: number | null): HighlightRecord[] {
-  const db = getDb();
+export async function reorderHighlightsV2(
+  orderedIds: number[],
+  adminId: number | null
+): Promise<HighlightRecord[]> {
+  const db = await getAppDb();
   const now = new Date().toISOString();
-  const stmt = db.prepare('UPDATE highlights SET sort_order = ?, updated_by = ?, updated_at = ? WHERE id = ?');
-  db.exec('BEGIN IMMEDIATE;');
-  try {
-    orderedIds.forEach((id, idx) => {
+  await db.transaction(async (tx) => {
+    for (let idx = 0; idx < orderedIds.length; idx++) {
+      const id = orderedIds[idx];
       if (Number.isInteger(id) && id > 0) {
-        stmt.run((idx + 1) * 10, adminId, now, id);
+        await tx.run('UPDATE highlights SET sort_order = ?, updated_by = ?, updated_at = ? WHERE id = ?', [
+          (idx + 1) * 10,
+          adminId,
+          now,
+          id,
+        ]);
       }
-    });
-    db.exec('COMMIT;');
-  } catch (err) {
-    db.exec('ROLLBACK;');
-    throw err;
-  }
+    }
+  });
   return listHighlightsV2();
 }
 
-export function addStoryToHighlightV2(highlightId: number, storyId: number): boolean {
-  const db = getDb();
-  const h = db.prepare('SELECT 1 FROM highlights WHERE id = ?').get(highlightId);
-  const s = db.prepare('SELECT 1 FROM stories WHERE id = ?').get(storyId);
+export async function addStoryToHighlightV2(highlightId: number, storyId: number): Promise<boolean> {
+  const db = await getAppDb();
+  const h = await db.get('SELECT 1 FROM highlights WHERE id = ?', [highlightId]);
+  const s = await db.get('SELECT 1 FROM stories WHERE id = ?', [storyId]);
   if (!h || !s) return false;
-  const maxOrder =
-    (
-      db.prepare('SELECT MAX(sort_order) as m FROM highlight_stories WHERE highlight_id = ?').get(highlightId) as {
-        m: number | null;
-      }
-    ).m ?? 0;
-  db.prepare(
-    `INSERT OR IGNORE INTO highlight_stories (highlight_id, story_id, sort_order, added_at)
-     VALUES (?, ?, ?, ?)`
-  ).run(highlightId, storyId, maxOrder + 10, new Date().toISOString());
+  const maxRow = await db.get<{ m: number | null }>(
+    'SELECT MAX(sort_order) as m FROM highlight_stories WHERE highlight_id = ?',
+    [highlightId]
+  );
+  const maxOrder = maxRow?.m ?? 0;
+  await db.run(
+    `INSERT INTO highlight_stories (highlight_id, story_id, sort_order, added_at)
+     VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+    [highlightId, storyId, maxOrder + 10, new Date().toISOString()]
+  );
   return true;
 }
 
-export function removeStoryFromHighlightV2(highlightId: number, storyId: number): boolean {
-  const db = getDb();
-  const res = db
-    .prepare('DELETE FROM highlight_stories WHERE highlight_id = ? AND story_id = ?')
-    .run(highlightId, storyId);
+export async function removeStoryFromHighlightV2(highlightId: number, storyId: number): Promise<boolean> {
+  const db = await getAppDb();
+  const res = await db.run('DELETE FROM highlight_stories WHERE highlight_id = ? AND story_id = ?', [
+    highlightId,
+    storyId,
+  ]);
   return Number(res.changes || 0) > 0;
 }
 
-export function reorderHighlightStoriesV2(highlightId: number, orderedStoryIds: number[]): boolean {
-  const db = getDb();
-  const stmt = db.prepare('UPDATE highlight_stories SET sort_order = ? WHERE highlight_id = ? AND story_id = ?');
-  db.exec('BEGIN IMMEDIATE;');
-  try {
-    orderedStoryIds.forEach((sid, idx) => {
-      stmt.run((idx + 1) * 10, highlightId, sid);
-    });
-    db.exec('COMMIT;');
+export async function reorderHighlightStoriesV2(
+  highlightId: number,
+  orderedStoryIds: number[]
+): Promise<boolean> {
+  const db = await getAppDb();
+  return db.transaction(async (tx) => {
+    for (let idx = 0; idx < orderedStoryIds.length; idx++) {
+      await tx.run('UPDATE highlight_stories SET sort_order = ? WHERE highlight_id = ? AND story_id = ?', [
+        (idx + 1) * 10,
+        highlightId,
+        orderedStoryIds[idx],
+      ]);
+    }
     return true;
-  } catch (err) {
-    db.exec('ROLLBACK;');
-    throw err;
-  }
+  });
 }
 
 /* ==================== COLLECTIONS REPOSITORY ==================== */
@@ -1435,31 +1475,36 @@ export interface CollectionInput {
   expires_at?: string | null;
 }
 
-function hydrateCollections(
+async function hydrateCollections(
   rows: Record<string, unknown>[],
   opts?: { forPublic?: boolean }
-): CollectionRecord[] {
+): Promise<CollectionRecord[]> {
   if (rows.length === 0) return [];
-  const db = getDb();
+  const db = await getAppDb();
   const ids = rows.map((r) => Number(r.id));
   const ph = ids.map(() => '?').join(',');
-  const links = db
-    .prepare(
-      `SELECT cs.collection_id, cs.story_id, s.status, s.active_from
-       FROM collection_stories cs
-       JOIN stories s ON s.id = cs.story_id
-       WHERE cs.collection_id IN (${ph})
-       ORDER BY cs.sort_order ASC, cs.id ASC`
-    )
-    .all(...ids) as Array<{ collection_id: number; story_id: number; status: string; active_from: string | null }>;
+  const links = await db.query<{
+    collection_id: number;
+    story_id: number;
+    status: string;
+    active_from: string | null;
+  }>(
+    `SELECT cs.collection_id, cs.story_id, s.status, s.active_from
+     FROM collection_stories cs
+     JOIN stories s ON s.id = cs.story_id
+     WHERE cs.collection_id IN (${ph})
+     ORDER BY cs.sort_order ASC, cs.id ASC`,
+    ids
+  );
 
   const nowMs = Date.now();
   const map = new Map<number, number[]>();
   for (const link of links) {
     if (opts?.forPublic && !isStoryVisibleInsideCollectionOrHighlight(link, nowMs)) continue;
-    const arr = map.get(link.collection_id) ?? [];
-    arr.push(link.story_id);
-    map.set(link.collection_id, arr);
+    const cid = Number(link.collection_id);
+    const arr = map.get(cid) ?? [];
+    arr.push(Number(link.story_id));
+    map.set(cid, arr);
   }
 
   const out: CollectionRecord[] = [];
@@ -1495,9 +1540,12 @@ function hydrateCollections(
   return out;
 }
 
-export function listCollectionsV2(opts?: { status?: CollectionStatus | 'all'; forPublic?: boolean }): CollectionRecord[] {
-  ensureStoriesSeeded();
-  const db = getDb();
+export async function listCollectionsV2(opts?: {
+  status?: CollectionStatus | 'all';
+  forPublic?: boolean;
+}): Promise<CollectionRecord[]> {
+  await ensureStoriesSeeded();
+  const db = await getAppDb();
   const clauses: string[] = [];
   const params: string[] = [];
   if (opts?.forPublic) {
@@ -1507,47 +1555,49 @@ export function listCollectionsV2(opts?: { status?: CollectionStatus | 'all'; fo
     params.push(opts.status);
   }
   const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-  const rows = db
-    .prepare(`SELECT * FROM collections ${where} ORDER BY sort_order ASC, id DESC`)
-    .all(...params) as Record<string, unknown>[];
+  const rows = await db.query<Record<string, unknown>>(
+    `SELECT * FROM collections ${where} ORDER BY sort_order ASC, id DESC`,
+    params
+  );
   return hydrateCollections(rows, { forPublic: opts?.forPublic });
 }
 
-export function getCollectionV2ById(
+export async function getCollectionV2ById(
   id: number,
   opts?: { forPublic?: boolean }
-): { collection: CollectionRecord; stories: StoryItemRecord[] } | null {
-  ensureStoriesSeeded();
-  const db = getDb();
-  const row = db.prepare('SELECT * FROM collections WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+): Promise<{ collection: CollectionRecord; stories: StoryItemRecord[] } | null> {
+  await ensureStoriesSeeded();
+  const db = await getAppDb();
+  const row = await db.get<Record<string, unknown>>('SELECT * FROM collections WHERE id = ?', [id]);
   if (!row) return null;
   if (opts?.forPublic && String(row.status) !== 'published') return null;
-  const [collection] = hydrateCollections([row], opts);
+  const [collection] = await hydrateCollections([row], opts);
   if (!collection) return null;
 
-  const storyRows = db
-    .prepare(
-      `SELECT s.* FROM collection_stories cs
-       JOIN stories s ON s.id = cs.story_id
-       WHERE cs.collection_id = ?
-       ORDER BY cs.sort_order ASC, cs.id ASC`
-    )
-    .all(id) as Record<string, unknown>[];
+  const storyRows = await db.query<Record<string, unknown>>(
+    `SELECT s.* FROM collection_stories cs
+     JOIN stories s ON s.id = cs.story_id
+     WHERE cs.collection_id = ?
+     ORDER BY cs.sort_order ASC, cs.id ASC`,
+    [id]
+  );
 
   const nowMs = Date.now();
   const filteredRows = opts?.forPublic
-    ? storyRows.filter((sr) => isStoryVisibleInsideCollectionOrHighlight(sr as { status: string; active_from: string | null }, nowMs))
+    ? storyRows.filter((sr) =>
+        isStoryVisibleInsideCollectionOrHighlight(sr as { status: string; active_from: string | null }, nowMs)
+      )
     : storyRows;
   if (opts?.forPublic && filteredRows.length === 0) return null;
 
   return {
     collection,
-    stories: hydrateStories(filteredRows, { forPublic: Boolean(opts?.forPublic) }),
+    stories: await hydrateStories(filteredRows, { forPublic: Boolean(opts?.forPublic) }),
   };
 }
 
-export function createCollectionV2(input: CollectionInput, adminId: number | null): CollectionRecord {
-  const db = getDb();
+export async function createCollectionV2(input: CollectionInput, adminId: number | null): Promise<CollectionRecord> {
+  const db = await getAppDb();
   const now = new Date().toISOString();
   const title = normalizeLocalizedText(input.title);
   const description = normalizeLocalizedText(input.description);
@@ -1555,17 +1605,15 @@ export function createCollectionV2(input: CollectionInput, adminId: number | nul
   const coverMediaId =
     input.cover_media_id && Number.isInteger(input.cover_media_id)
       ? input.cover_media_id
-      : ensureUrlMediaRecord(coverUrl, 'image', adminId);
-  const slug = makeUniqueSlug('collections', input.slug || title.en || title.ru, 'collection');
+      : await ensureUrlMediaRecord(coverUrl, 'image', adminId);
+  const slug = await makeUniqueSlug(db, 'collections', input.slug || title.en || title.ru, 'collection');
 
-  const res = db
-    .prepare(
-      `INSERT INTO collections (
-        slug, title_json, description_json, cover_media_id, cover_url,
-        status, sort_order, published_at, expires_at, created_by, updated_by, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .run(
+  const res = await db.run(
+    `INSERT INTO collections (
+      slug, title_json, description_json, cover_media_id, cover_url,
+      status, sort_order, published_at, expires_at, created_by, updated_by, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
       slug,
       JSON.stringify(title),
       JSON.stringify(description),
@@ -1578,128 +1626,133 @@ export function createCollectionV2(input: CollectionInput, adminId: number | nul
       adminId,
       adminId,
       now,
-      now
-    );
+      now,
+    ]
+  );
 
-  return getCollectionV2ById(Number(res.lastInsertRowid))!.collection;
+  return (await getCollectionV2ById(Number(res.lastInsertRowid)))!.collection;
 }
 
-export function updateCollectionV2(
+export async function updateCollectionV2(
   id: number,
   input: Partial<CollectionInput>,
   adminId: number | null
-): CollectionRecord | null {
-  const existing = getCollectionV2ById(id)?.collection;
+): Promise<CollectionRecord | null> {
+  const existing = (await getCollectionV2ById(id))?.collection;
   if (!existing) return null;
-  const db = getDb();
+  const db = await getAppDb();
   const now = new Date().toISOString();
   const title = input.title ? normalizeLocalizedText(input.title) : existing.title;
   const description = input.description ? normalizeLocalizedText(input.description) : existing.description;
   const coverUrl = input.cover_url !== undefined ? cleanText(input.cover_url) : existing.cover_url;
   let coverMediaId = input.cover_media_id !== undefined ? input.cover_media_id : existing.cover_media_id;
   if (input.cover_url !== undefined && input.cover_media_id === undefined) {
-    coverMediaId = ensureUrlMediaRecord(coverUrl, 'image', adminId);
+    coverMediaId = await ensureUrlMediaRecord(coverUrl, 'image', adminId);
   }
   const slug =
     input.slug && cleanText(input.slug) !== existing.slug
-      ? makeUniqueSlug('collections', input.slug, 'collection', id)
+      ? await makeUniqueSlug(db, 'collections', input.slug, 'collection', id)
       : existing.slug;
 
-  db.prepare(
+  await db.run(
     `UPDATE collections SET
       slug = ?, title_json = ?, description_json = ?, cover_media_id = ?, cover_url = ?,
       status = ?, sort_order = ?, published_at = ?, expires_at = ?, updated_by = ?, updated_at = ?
-     WHERE id = ?`
-  ).run(
-    slug,
-    JSON.stringify(title),
-    JSON.stringify(description),
-    coverMediaId,
-    coverUrl,
-    input.status ?? existing.status,
-    input.sort_order !== undefined ? Number(input.sort_order) : existing.sort_order,
-    input.published_at !== undefined ? input.published_at : existing.published_at,
-    input.expires_at !== undefined ? input.expires_at : existing.expires_at,
-    adminId,
-    now,
-    id
+     WHERE id = ?`,
+    [
+      slug,
+      JSON.stringify(title),
+      JSON.stringify(description),
+      coverMediaId,
+      coverUrl,
+      input.status ?? existing.status,
+      input.sort_order !== undefined ? Number(input.sort_order) : existing.sort_order,
+      input.published_at !== undefined ? input.published_at : existing.published_at,
+      input.expires_at !== undefined ? input.expires_at : existing.expires_at,
+      adminId,
+      now,
+      id,
+    ]
   );
 
-  return getCollectionV2ById(id)?.collection ?? null;
+  return (await getCollectionV2ById(id))?.collection ?? null;
 }
 
-export function deleteCollectionV2(id: number): boolean {
-  const db = getDb();
-  // Удаляет только коллекцию и связи collection_stories; stories остаются нетронутыми
-  const res = db.prepare('DELETE FROM collections WHERE id = ?').run(id);
+export async function deleteCollectionV2(id: number): Promise<boolean> {
+  const db = await getAppDb();
+  const res = await db.run('DELETE FROM collections WHERE id = ?', [id]);
   return Number(res.changes || 0) > 0;
 }
 
-export function addStoryToCollectionV2(collectionId: number, storyId: number): boolean {
-  const db = getDb();
-  const c = db.prepare('SELECT 1 FROM collections WHERE id = ?').get(collectionId);
-  const s = db.prepare('SELECT 1 FROM stories WHERE id = ?').get(storyId);
+export async function addStoryToCollectionV2(collectionId: number, storyId: number): Promise<boolean> {
+  const db = await getAppDb();
+  const c = await db.get('SELECT 1 FROM collections WHERE id = ?', [collectionId]);
+  const s = await db.get('SELECT 1 FROM stories WHERE id = ?', [storyId]);
   if (!c || !s) return false;
-  const maxOrder =
-    (
-      db.prepare('SELECT MAX(sort_order) as m FROM collection_stories WHERE collection_id = ?').get(collectionId) as {
-        m: number | null;
-      }
-    ).m ?? 0;
-  db.prepare(
-    `INSERT OR IGNORE INTO collection_stories (collection_id, story_id, sort_order, added_at)
-     VALUES (?, ?, ?, ?)`
-  ).run(collectionId, storyId, maxOrder + 10, new Date().toISOString());
+  const maxRow = await db.get<{ m: number | null }>(
+    'SELECT MAX(sort_order) as m FROM collection_stories WHERE collection_id = ?',
+    [collectionId]
+  );
+  const maxOrder = maxRow?.m ?? 0;
+  await db.run(
+    `INSERT INTO collection_stories (collection_id, story_id, sort_order, added_at)
+     VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+    [collectionId, storyId, maxOrder + 10, new Date().toISOString()]
+  );
   return true;
 }
 
-export function removeStoryFromCollectionV2(collectionId: number, storyId: number): boolean {
-  const db = getDb();
-  const res = db
-    .prepare('DELETE FROM collection_stories WHERE collection_id = ? AND story_id = ?')
-    .run(collectionId, storyId);
+export async function removeStoryFromCollectionV2(collectionId: number, storyId: number): Promise<boolean> {
+  const db = await getAppDb();
+  const res = await db.run('DELETE FROM collection_stories WHERE collection_id = ? AND story_id = ?', [
+    collectionId,
+    storyId,
+  ]);
   return Number(res.changes || 0) > 0;
 }
 
-export function reorderCollectionStoriesV2(collectionId: number, orderedStoryIds: number[]): boolean {
-  const db = getDb();
-  const stmt = db.prepare('UPDATE collection_stories SET sort_order = ? WHERE collection_id = ? AND story_id = ?');
-  db.exec('BEGIN IMMEDIATE;');
-  try {
-    orderedStoryIds.forEach((sid, idx) => {
-      stmt.run((idx + 1) * 10, collectionId, sid);
-    });
-    db.exec('COMMIT;');
+export async function reorderCollectionStoriesV2(
+  collectionId: number,
+  orderedStoryIds: number[]
+): Promise<boolean> {
+  const db = await getAppDb();
+  return db.transaction(async (tx) => {
+    for (let idx = 0; idx < orderedStoryIds.length; idx++) {
+      await tx.run('UPDATE collection_stories SET sort_order = ? WHERE collection_id = ? AND story_id = ?', [
+        (idx + 1) * 10,
+        collectionId,
+        orderedStoryIds[idx],
+      ]);
+    }
     return true;
-  } catch (err) {
-    db.exec('ROLLBACK;');
-    throw err;
-  }
+  });
 }
 
 /* ==================== PUBLIC OVERVIEW & VIEW/EVENT TRACKING ==================== */
 
-export function getPublicStoriesOverview(viewerId?: string | null): PublicStoriesOverview {
-  return {
-    active_feed: getPublicActiveFeed(),
-    highlights: listHighlightsV2({ forPublic: true, viewerId: viewerId ?? null }),
-    collections: listCollectionsV2({ forPublic: true }),
-  };
+export async function getPublicStoriesOverview(viewerId?: string | null): Promise<PublicStoriesOverview> {
+  const [active_feed, highlights, collections] = await Promise.all([
+    getPublicActiveFeed(),
+    listHighlightsV2({ forPublic: true, viewerId: viewerId ?? null }),
+    listCollectionsV2({ forPublic: true }),
+  ]);
+  return { active_feed, highlights, collections };
 }
 
-export function recordHighlightView(input: {
+export async function recordHighlightView(input: {
   highlightId: number;
   viewerId: string;
   seenStoryIds?: number[];
   lastSeenStoryId?: number | null;
-}): { ok: boolean; seen_story_ids: number[] } {
-  const db = getDb();
-  const exists = db.prepare('SELECT 1 FROM highlights WHERE id = ?').get(input.highlightId);
+}): Promise<{ ok: boolean; seen_story_ids: number[] }> {
+  const db = await getAppDb();
+  const exists = await db.get('SELECT 1 FROM highlights WHERE id = ?', [input.highlightId]);
   if (!exists) return { ok: false, seen_story_ids: [] };
 
-  const current = db
-    .prepare('SELECT seen_story_ids_json FROM highlight_views WHERE highlight_id = ? AND viewer_id = ?')
-    .get(input.highlightId, input.viewerId) as { seen_story_ids_json: string } | undefined;
+  const current = await db.get<{ seen_story_ids_json: string }>(
+    'SELECT seen_story_ids_json FROM highlight_views WHERE highlight_id = ? AND viewer_id = ?',
+    [input.highlightId, input.viewerId]
+  );
 
   const merged = new Set<number>(
     current ? safeParseJson<number[]>(current.seen_story_ids_json, []).map(Number) : []
@@ -1715,28 +1768,29 @@ export function recordHighlightView(input: {
   const lastId = input.lastSeenStoryId ?? (arr.length > 0 ? arr[arr.length - 1] : null);
   const now = new Date().toISOString();
 
-  db.prepare(
+  await db.run(
     `INSERT INTO highlight_views (highlight_id, viewer_id, last_viewed_at, last_seen_story_id, seen_story_ids_json)
      VALUES (?, ?, ?, ?, ?)
      ON CONFLICT(highlight_id, viewer_id) DO UPDATE SET
        last_viewed_at = excluded.last_viewed_at,
        last_seen_story_id = COALESCE(excluded.last_seen_story_id, highlight_views.last_seen_story_id),
-       seen_story_ids_json = excluded.seen_story_ids_json`
-  ).run(input.highlightId, input.viewerId, now, lastId, JSON.stringify(arr));
+       seen_story_ids_json = excluded.seen_story_ids_json`,
+    [input.highlightId, input.viewerId, now, lastId, JSON.stringify(arr)]
+  );
 
   return { ok: true, seen_story_ids: arr };
 }
 
-export function recordStoryView(input: {
+export async function recordStoryView(input: {
   storyId: number;
   viewerId: string;
   completed?: boolean;
   completionPercentage?: number;
   sessionId?: string | null;
   highlightId?: number | null;
-}): { ok: boolean } {
-  const db = getDb();
-  const exists = db.prepare('SELECT 1 FROM stories WHERE id = ?').get(input.storyId);
+}): Promise<{ ok: boolean }> {
+  const db = await getAppDb();
+  const exists = await db.get('SELECT 1 FROM stories WHERE id = ?', [input.storyId]);
   if (!exists) return { ok: false };
 
   const now = new Date().toISOString();
@@ -1745,31 +1799,32 @@ export function recordStoryView(input: {
   const completedFlag = input.completed ? 1 : 0;
 
   if (session) {
-    const existing = db
-      .prepare('SELECT id, completed, completion_percentage FROM story_views WHERE story_id = ? AND viewer_id = ? AND session_id = ? LIMIT 1')
-      .get(input.storyId, input.viewerId, session) as
-      | { id: number; completed: number; completion_percentage: number }
-      | undefined;
+    const existing = await db.get<{ id: number; completed: number; completion_percentage: number }>(
+      'SELECT id, completed, completion_percentage FROM story_views WHERE story_id = ? AND viewer_id = ? AND session_id = ? LIMIT 1',
+      [input.storyId, input.viewerId, session]
+    );
     if (existing) {
-      db.prepare('UPDATE story_views SET completed = ?, completion_percentage = ?, viewed_at = ? WHERE id = ?').run(
+      await db.run('UPDATE story_views SET completed = ?, completion_percentage = ?, viewed_at = ? WHERE id = ?', [
         Math.max(existing.completed, completedFlag),
         Math.max(existing.completion_percentage, pct),
         now,
-        existing.id
-      );
+        existing.id,
+      ]);
     } else {
-      db.prepare(
-        'INSERT INTO story_views (story_id, viewer_id, viewed_at, completed, completion_percentage, session_id) VALUES (?, ?, ?, ?, ?, ?)'
-      ).run(input.storyId, input.viewerId, now, completedFlag, pct, session);
+      await db.run(
+        'INSERT INTO story_views (story_id, viewer_id, viewed_at, completed, completion_percentage, session_id) VALUES (?, ?, ?, ?, ?, ?)',
+        [input.storyId, input.viewerId, now, completedFlag, pct, session]
+      );
     }
   } else {
-    db.prepare(
-      'INSERT INTO story_views (story_id, viewer_id, viewed_at, completed, completion_percentage, session_id) VALUES (?, ?, ?, ?, ?, NULL)'
-    ).run(input.storyId, input.viewerId, now, completedFlag, pct);
+    await db.run(
+      'INSERT INTO story_views (story_id, viewer_id, viewed_at, completed, completion_percentage, session_id) VALUES (?, ?, ?, ?, ?, NULL)',
+      [input.storyId, input.viewerId, now, completedFlag, pct]
+    );
   }
 
   if (input.highlightId && Number.isInteger(input.highlightId)) {
-    recordHighlightView({
+    await recordHighlightView({
       highlightId: input.highlightId,
       viewerId: input.viewerId,
       lastSeenStoryId: input.storyId,
@@ -1779,7 +1834,7 @@ export function recordStoryView(input: {
   return { ok: true };
 }
 
-export function recordStoryEvent(input: {
+export async function recordStoryEvent(input: {
   eventType: StoryEventType;
   viewerId: string;
   storyId?: number | null;
@@ -1787,23 +1842,24 @@ export function recordStoryEvent(input: {
   collectionId?: number | null;
   sessionId?: string | null;
   metadata?: Record<string, unknown>;
-}): { ok: boolean } {
+}): Promise<{ ok: boolean }> {
   if (!ALLOWED_STORY_EVENT_TYPES.has(input.eventType)) return { ok: false };
-  const db = getDb();
+  const db = await getAppDb();
   const now = new Date().toISOString();
-  db.prepare(
+  await db.run(
     `INSERT INTO story_events (
       story_id, highlight_id, collection_id, event_type, viewer_id, session_id, event_metadata_json, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    input.storyId || null,
-    input.highlightId || null,
-    input.collectionId || null,
-    input.eventType,
-    input.viewerId,
-    input.sessionId ? cleanText(input.sessionId).slice(0, 80) : null,
-    JSON.stringify(input.metadata || {}),
-    now
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      input.storyId || null,
+      input.highlightId || null,
+      input.collectionId || null,
+      input.eventType,
+      input.viewerId,
+      input.sessionId ? cleanText(input.sessionId).slice(0, 80) : null,
+      JSON.stringify(input.metadata || {}),
+      now,
+    ]
   );
   return { ok: true };
 }
@@ -1866,15 +1922,17 @@ export interface StoriesAnalyticsReport {
   }>;
 }
 
-export function getStoriesAnalyticsReport(days = 30): StoriesAnalyticsReport {
-  ensureStoriesSeeded();
-  const db = getDb();
+export async function getStoriesAnalyticsReport(days = 30): Promise<StoriesAnalyticsReport> {
+  await ensureStoriesSeeded();
+  const db = await getAppDb();
   const safeDays = Math.min(365, Math.max(1, Math.round(days)));
   const cutoffIso = new Date(Date.now() - safeDays * 86400_000).toISOString();
 
-  const allStories = listStoriesV2();
-  const allHighlights = listHighlightsV2();
-  const allCollections = listCollectionsV2();
+  const [allStories, allHighlights, allCollections] = await Promise.all([
+    listStoriesV2(),
+    listHighlightsV2(),
+    listCollectionsV2(),
+  ]);
   const nowMs = Date.now();
 
   const activeFeedCount = allStories.filter((s) =>
@@ -1889,33 +1947,29 @@ export function getStoriesAnalyticsReport(days = 30): StoriesAnalyticsReport {
     )
   ).length;
 
-  const mediaStats = db
-    .prepare(
-      `SELECT
-         COUNT(*) as total,
-         SUM(CASE WHEN media_type = 'video' THEN 1 ELSE 0 END) as videos,
-         SUM(CASE WHEN media_type = 'image' THEN 1 ELSE 0 END) as images
-       FROM story_media`
-    )
-    .get() as { total: number; videos: number | null; images: number | null };
+  const mediaStats = await db.get<{ total: number; videos: number | null; images: number | null }>(
+    `SELECT
+       COUNT(*) as total,
+       SUM(CASE WHEN media_type = 'video' THEN 1 ELSE 0 END) as videos,
+       SUM(CASE WHEN media_type = 'image' THEN 1 ELSE 0 END) as images
+     FROM story_media`
+  );
 
-  const viewAgg = db
-    .prepare(
-      `SELECT
-         COUNT(*) as opens,
-         COUNT(DISTINCT viewer_id) as unique_viewers,
-         SUM(CASE WHEN completed = 1 THEN 1 ELSE 0 END) as completions
-       FROM story_views WHERE viewed_at >= ?`
-    )
-    .get(cutoffIso) as { opens: number; unique_viewers: number; completions: number | null };
+  const viewAgg = await db.get<{ opens: number; unique_viewers: number; completions: number | null }>(
+    `SELECT
+       COUNT(*) as opens,
+       COUNT(DISTINCT viewer_id) as unique_viewers,
+       SUM(CASE WHEN completed = 1 THEN 1 ELSE 0 END) as completions
+     FROM story_views WHERE viewed_at >= ?`,
+    [cutoffIso]
+  );
 
-  const eventAggRows = db
-    .prepare(
-      `SELECT event_type, COUNT(*) as cnt
-       FROM story_events WHERE created_at >= ?
-       GROUP BY event_type`
-    )
-    .all(cutoffIso) as Array<{ event_type: string; cnt: number }>;
+  const eventAggRows = await db.query<{ event_type: string; cnt: number }>(
+    `SELECT event_type, COUNT(*) as cnt
+     FROM story_events WHERE created_at >= ?
+     GROUP BY event_type`,
+    [cutoffIso]
+  );
 
   const evCounts = new Map<string, number>();
   for (const er of eventAggRows) evCounts.set(er.event_type, Number(er.cnt));
@@ -1925,27 +1979,23 @@ export function getStoriesAnalyticsReport(days = 30): StoriesAnalyticsReport {
   const completions = Number(viewAgg?.completions ?? 0);
   const ctaClicks = evCounts.get('story_cta_click') ?? 0;
 
-  // Per-story metrics
-  const storyViewRows = db
-    .prepare(
-      `SELECT story_id,
-              COUNT(*) as views,
-              COUNT(DISTINCT viewer_id) as uniq,
-              SUM(CASE WHEN completed = 1 THEN 1 ELSE 0 END) as comp
-       FROM story_views WHERE viewed_at >= ?
-       GROUP BY story_id`
-    )
-    .all(cutoffIso) as Array<{ story_id: number; views: number; uniq: number; comp: number | null }>;
+  const storyViewRows = await db.query<{ story_id: number; views: number; uniq: number; comp: number | null }>(
+    `SELECT story_id,
+            COUNT(*) as views,
+            COUNT(DISTINCT viewer_id) as uniq,
+            SUM(CASE WHEN completed = 1 THEN 1 ELSE 0 END) as comp
+     FROM story_views WHERE viewed_at >= ?
+     GROUP BY story_id`,
+    [cutoffIso]
+  );
 
-  const storyEventRows = db
-    .prepare(
-      `SELECT story_id, event_type, COUNT(*) as cnt
-       FROM story_events WHERE created_at >= ? AND story_id IS NOT NULL
-       GROUP BY story_id, event_type`
-    )
-    .all(cutoffIso) as Array<{ story_id: number; event_type: string; cnt: number }>;
+  const storyEventRows = await db.query<{ story_id: number; event_type: string; cnt: number }>(
+    `SELECT story_id, event_type, COUNT(*) as cnt
+     FROM story_events WHERE created_at >= ? AND story_id IS NOT NULL
+     GROUP BY story_id, event_type`,
+    [cutoffIso]
+  );
 
-  const storyMap = new Map(allStories.map((s) => [s.id, s]));
   const stViewMap = new Map(storyViewRows.map((r) => [Number(r.story_id), r]));
   const stEvMap = new Map<number, { skips: number; cta: number }>();
   for (const r of storyEventRows) {
@@ -1978,14 +2028,17 @@ export function getStoriesAnalyticsReport(days = 30): StoriesAnalyticsReport {
     .sort((a, b) => b.views - a.views || b.cta_clicks - a.cta_clicks)
     .slice(0, 12);
 
-  // Per-highlight metrics
-  const hlEventRows = db
-    .prepare(
-      `SELECT highlight_id, event_type, COUNT(*) as cnt, COUNT(DISTINCT viewer_id) as uniq
-       FROM story_events WHERE created_at >= ? AND highlight_id IS NOT NULL
-       GROUP BY highlight_id, event_type`
-    )
-    .all(cutoffIso) as Array<{ highlight_id: number; event_type: string; cnt: number; uniq: number }>;
+  const hlEventRows = await db.query<{
+    highlight_id: number;
+    event_type: string;
+    cnt: number;
+    uniq: number;
+  }>(
+    `SELECT highlight_id, event_type, COUNT(*) as cnt, COUNT(DISTINCT viewer_id) as uniq
+     FROM story_events WHERE created_at >= ? AND highlight_id IS NOT NULL
+     GROUP BY highlight_id, event_type`,
+    [cutoffIso]
+  );
 
   const hlAgg = new Map<number, { opens: number; uniq: number; completions: number }>();
   for (const r of hlEventRows) {
@@ -2015,23 +2068,20 @@ export function getStoriesAnalyticsReport(days = 30): StoriesAnalyticsReport {
     .sort((a, b) => b.opens - a.opens)
     .slice(0, 10);
 
-  // Daily series
-  const dailyViews = db
-    .prepare(
-      `SELECT substr(viewed_at, 1, 10) as d, COUNT(*) as views, SUM(CASE WHEN completed = 1 THEN 1 ELSE 0 END) as comp
-       FROM story_views WHERE viewed_at >= ?
-       GROUP BY substr(viewed_at, 1, 10)
-       ORDER BY d ASC`
-    )
-    .all(cutoffIso) as Array<{ d: string; views: number; comp: number | null }>;
+  const dailyViews = await db.query<{ d: string; views: number; comp: number | null }>(
+    `SELECT SUBSTR(viewed_at, 1, 10) as d, COUNT(*) as views, SUM(CASE WHEN completed = 1 THEN 1 ELSE 0 END) as comp
+     FROM story_views WHERE viewed_at >= ?
+     GROUP BY SUBSTR(viewed_at, 1, 10)
+     ORDER BY d ASC`,
+    [cutoffIso]
+  );
 
-  const dailyCta = db
-    .prepare(
-      `SELECT substr(created_at, 1, 10) as d, COUNT(*) as cta
-       FROM story_events WHERE created_at >= ? AND event_type = 'story_cta_click'
-       GROUP BY substr(created_at, 1, 10)`
-    )
-    .all(cutoffIso) as Array<{ d: string; cta: number }>;
+  const dailyCta = await db.query<{ d: string; cta: number }>(
+    `SELECT SUBSTR(created_at, 1, 10) as d, COUNT(*) as cta
+     FROM story_events WHERE created_at >= ? AND event_type = 'story_cta_click'
+     GROUP BY SUBSTR(created_at, 1, 10)`,
+    [cutoffIso]
+  );
 
   const dailyMap = new Map<string, { views: number; completions: number; cta_clicks: number }>();
   for (const dv of dailyViews) {
@@ -2045,8 +2095,6 @@ export function getStoriesAnalyticsReport(days = 30): StoriesAnalyticsReport {
   const dailySeries = Array.from(dailyMap.entries())
     .sort((a, b) => a[0].localeCompare(b[0]))
     .map(([date, stats]) => ({ date, ...stats }));
-
-  void storyMap;
 
   return {
     summary: {

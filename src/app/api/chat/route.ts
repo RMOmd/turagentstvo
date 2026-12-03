@@ -103,7 +103,7 @@ export async function POST(req: NextRequest) {
 
   const lang = detectChatLang(trimmedMessage);
   const clientIp = getClientIp(req);
-  const rate = checkRateLimit(`chat:${clientIp}`, RATE_MAX_REQUESTS, RATE_WINDOW_MS);
+  const rate = await checkRateLimit(`chat:${clientIp}`, RATE_MAX_REQUESTS, RATE_WINDOW_MS);
   if (!rate.allowed) {
     return NextResponse.json(
       {
@@ -126,7 +126,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const dailyBudget = consumeDailyAiRequestBudget();
+  const dailyBudget = await consumeDailyAiRequestBudget();
   if (!dailyBudget.allowed) {
     return NextResponse.json(
       {

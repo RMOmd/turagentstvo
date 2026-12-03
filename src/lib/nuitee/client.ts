@@ -1,4 +1,4 @@
-import { getDb } from '@/lib/db';
+import { getAppDb } from '@/lib/db';
 import { estimateGeoMetrics } from '@/lib/geo';
 import { computeWeightedFinalScore } from '@/lib/rating';
 import { cleanText } from '@/lib/text-clean';
@@ -154,7 +154,7 @@ export async function syncHotelsFromNuitee(opts: NuiteeSyncOptions = {}): Promis
 
   if (rawHotels.length === 0) return result;
 
-  const db = getDb();
+  const db = await getAppDb();
   const meta = COUNTRY_META[countryCode] ?? { name: countryCode, region: 'Europe' as WorldRegion };
 
   for (const nh of rawHotels) {
@@ -162,27 +162,24 @@ export async function syncHotelsFromNuitee(opts: NuiteeSyncOptions = {}): Promis
     const cleanCity = cleanText(nh.city || opts.city || meta.name);
     if (!cleanName) continue;
 
-    const existing = db
-      .prepare(
-        `SELECT id, google_score, google_reviews_count, tripadvisor_score, tripadvisor_reviews_count,
-                tophotels_score, tophotels_reviews_count, updated_at
-         FROM hotels
-         WHERE nuitee_hotel_id = ?
-            OR (country_code = ? AND LOWER(city) = LOWER(?) AND LOWER(name) = LOWER(?))
-         LIMIT 1`
-      )
-      .get(nh.id, countryCode, cleanCity, cleanName) as
-      | {
-          id: number;
-          google_score: number | null;
-          google_reviews_count: number | null;
-          tripadvisor_score: number | null;
-          tripadvisor_reviews_count: number | null;
-          tophotels_score: number | null;
-          tophotels_reviews_count: number | null;
-          updated_at: string;
-        }
-      | undefined;
+    const existing = await db.get<{
+      id: number;
+      google_score: number | null;
+      google_reviews_count: number | null;
+      tripadvisor_score: number | null;
+      tripadvisor_reviews_count: number | null;
+      tophotels_score: number | null;
+      tophotels_reviews_count: number | null;
+      updated_at: string;
+    }>(
+      `SELECT id, google_score, google_reviews_count, tripadvisor_score, tripadvisor_reviews_count,
+              tophotels_score, tophotels_reviews_count, updated_at
+       FROM hotels
+       WHERE nuitee_hotel_id = ?
+          OR (country_code = ? AND LOWER(city) = LOWER(?) AND LOWER(name) = LOWER(?))
+       LIMIT 1`,
+      [nh.id, countryCode, cleanCity, cleanName]
+    );
 
     if (existing && existing.updated_at > staleCutoff) {
       result.skipped_fresh++;
@@ -224,7 +221,7 @@ export async function syncHotelsFromNuitee(opts: NuiteeSyncOptions = {}): Promis
     const stars = Math.min(5, Math.max(1, Number(nh.stars || 4)));
 
     if (existing) {
-      db.prepare(
+      await db.run(
         `UPDATE hotels SET
           nuitee_hotel_id = ?,
           lat = CASE WHEN ? != 0 THEN ? ELSE lat END,
@@ -234,30 +231,32 @@ export async function syncHotelsFromNuitee(opts: NuiteeSyncOptions = {}): Promis
           final_score_10 = COALESCE(?, final_score_10, overall_score),
           total_reviews = CASE WHEN ? > 0 THEN ? ELSE total_reviews END,
           updated_at = ?
-        WHERE id = ?`
-      ).run(
-        nh.id,
-        lat,
-        lat,
-        lng,
-        lng,
-        nh.main_photo || null,
-        cleanDesc || null,
-        weighted.final_score_10,
-        weighted.total_reviews,
-        weighted.total_reviews,
-        now,
-        existing.id
+        WHERE id = ?`,
+        [
+          nh.id,
+          lat,
+          lat,
+          lng,
+          lng,
+          nh.main_photo || null,
+          cleanDesc || null,
+          weighted.final_score_10,
+          weighted.total_reviews,
+          weighted.total_reviews,
+          now,
+          existing.id,
+        ]
       );
 
-      db.prepare(
+      await db.run(
         `INSERT INTO hotel_source_sync (hotel_id, source, hotel_external_id, last_synced_at, sync_status)
          VALUES (?, 'nuitee', ?, ?, 'ok')
          ON CONFLICT(hotel_id, source) DO UPDATE SET
            hotel_external_id = excluded.hotel_external_id,
            last_synced_at = excluded.last_synced_at,
-           sync_status = 'ok'`
-      ).run(existing.id, nh.id, now);
+           sync_status = 'ok'`,
+        [existing.id, nh.id, now]
+      );
 
       result.updated++;
       result.hotels.push({
@@ -277,22 +276,20 @@ export async function syncHotelsFromNuitee(opts: NuiteeSyncOptions = {}): Promis
         honest_cons: 'Уточняйте категорию номера перед бронированием.',
       };
 
-      const ins = db
-        .prepare(
-          `INSERT INTO hotels (
-            slug, nuitee_hotel_id, name, country, country_code, region, city, stars, price_tier,
-            base_price_night_rub, lat, lng, beach_surface, vibe_tags,
-            food_score, beach_score, sea_distance_m, history_distance_km,
-            kids_score, quiet_score, overall_score, final_score_10, total_reviews,
-            agent_summary, image_url, full_description, needs_rescore, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
-          ON CONFLICT(slug) DO UPDATE SET
-            nuitee_hotel_id = excluded.nuitee_hotel_id,
-            image_url = COALESCE(excluded.image_url, hotels.image_url),
-            final_score_10 = COALESCE(excluded.final_score_10, hotels.final_score_10),
-            updated_at = excluded.updated_at`
-        )
-        .run(
+      const ins = await db.run(
+        `INSERT INTO hotels (
+          slug, nuitee_hotel_id, name, country, country_code, region, city, stars, price_tier,
+          base_price_night_rub, lat, lng, beach_surface, vibe_tags,
+          food_score, beach_score, sea_distance_m, history_distance_km,
+          kids_score, quiet_score, overall_score, final_score_10, total_reviews,
+          agent_summary, image_url, full_description, needs_rescore, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+        ON CONFLICT(slug) DO UPDATE SET
+          nuitee_hotel_id = excluded.nuitee_hotel_id,
+          image_url = COALESCE(excluded.image_url, hotels.image_url),
+          final_score_10 = COALESCE(excluded.final_score_10, hotels.final_score_10),
+          updated_at = excluded.updated_at`,
+        [
           slug,
           nh.id,
           cleanName,
@@ -319,15 +316,21 @@ export async function syncHotelsFromNuitee(opts: NuiteeSyncOptions = {}): Promis
           JSON.stringify(summary),
           nh.main_photo || null,
           cleanDesc || null,
-          now
-        );
+          now,
+        ]
+      );
 
       const newId = Number(ins.lastInsertRowid);
       if (newId > 0) {
-        db.prepare(
-          `INSERT OR REPLACE INTO hotel_source_sync (hotel_id, source, hotel_external_id, last_synced_at, sync_status)
-           VALUES (?, 'nuitee', ?, ?, 'ok')`
-        ).run(newId, nh.id, now);
+        await db.run(
+          `INSERT INTO hotel_source_sync (hotel_id, source, hotel_external_id, last_synced_at, sync_status)
+           VALUES (?, 'nuitee', ?, ?, 'ok')
+           ON CONFLICT(hotel_id, source) DO UPDATE SET
+             hotel_external_id = excluded.hotel_external_id,
+             last_synced_at = excluded.last_synced_at,
+             sync_status = 'ok'`,
+          [newId, nh.id, now]
+        );
       }
 
       result.inserted++;

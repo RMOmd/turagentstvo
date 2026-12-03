@@ -9,7 +9,7 @@ export async function POST(
   context: { params: Promise<{ id: string }> }
 ) {
   const ip = getClientIp(req);
-  const rl = checkRateLimit(`stories-event:${ip}`, 300, 60_000);
+  const rl = await checkRateLimit(`stories-event:${ip}`, 300, 60_000);
   if (!rl.allowed) {
     return NextResponse.json({ error: 'Too many requests' }, { status: 429 });
   }
@@ -28,7 +28,7 @@ export async function POST(
     return NextResponse.json({ error: 'Valid viewerId and eventType are required' }, { status: 400 });
   }
 
-  const res = recordStoryEvent({
+  const res = await recordStoryEvent({
     eventType,
     viewerId,
     storyId: paramStoryId || (typeof body?.storyId === 'number' ? body.storyId : null),

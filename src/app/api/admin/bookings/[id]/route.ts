@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAdminApi } from '@/lib/admin/auth';
-import { getDb } from '@/lib/db';
+import { getAppDb } from '@/lib/db';
 
 const ALLOWED_STATUSES = new Set(['new', 'in_progress', 'done', 'cancelled']);
 
@@ -22,10 +22,11 @@ export async function PATCH(
     manager_note?: string | null;
   };
 
-  const db = getDb();
-  const existing = db.prepare('SELECT id, status, manager_note FROM bookings WHERE id = ?').get(bookingId) as
-    | { id: number; status: string; manager_note: string | null }
-    | undefined;
+  const db = await getAppDb();
+  const existing = await db.get<{ id: number; status: string; manager_note: string | null }>(
+    'SELECT id, status, manager_note FROM bookings WHERE id = ?',
+    [bookingId]
+  );
   if (!existing) {
     return NextResponse.json({ error: 'Заявка не найдена' }, { status: 404 });
   }
@@ -48,20 +49,19 @@ export async function PATCH(
         : String(body.manager_note).trim().slice(0, 1000)
       : existing.manager_note;
 
-  db.prepare('UPDATE bookings SET status = ?, manager_note = ? WHERE id = ?').run(
+  await db.run('UPDATE bookings SET status = ?, manager_note = ? WHERE id = ?', [
     nextStatus,
     nextNote,
-    bookingId
-  );
+    bookingId,
+  ]);
 
-  const updated = db
-    .prepare(
-      `SELECT id, hotel_id, hotel_name, departure_city, date_from, date_to,
-              guests, children, nights, total_display, client_total_display,
-              client_name, client_contact, status, manager_note, consent_at, created_at
-       FROM bookings WHERE id = ?`
-    )
-    .get(bookingId);
+  const updated = await db.get<Record<string, unknown>>(
+    `SELECT id, hotel_id, hotel_name, departure_city, date_from, date_to,
+            guests, children, nights, total_display, client_total_display,
+            client_name, client_contact, status, manager_note, consent_at, created_at
+     FROM bookings WHERE id = ?`,
+    [bookingId]
+  );
 
   return NextResponse.json({ booking: updated }, { headers: { 'Cache-Control': 'no-store' } });
 }

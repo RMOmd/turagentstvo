@@ -3,6 +3,7 @@ import { requireAdminApi } from '@/lib/admin/auth';
 import {
   checkStoryPermission,
   createStoryV2,
+  getStoriesModuleSettings,
   listStoriesV2,
   StoryItemInput,
 } from '@/lib/stories-v2-repo';
@@ -17,7 +18,7 @@ export async function GET(req: NextRequest) {
   const colRaw = sp.get('collection_id');
   const feedRaw = sp.get('in_active_feed');
 
-  const stories = listStoriesV2({
+  const stories = await listStoriesV2({
     status: (sp.get('status') as StoryStatus | 'all' | null) ?? undefined,
     content_type: (sp.get('content_type') as StoryContentType | 'all' | null) ?? undefined,
     media_type: (sp.get('media_type') as StoryMediaType | 'all' | null) ?? undefined,
@@ -48,12 +49,12 @@ export async function POST(req: NextRequest) {
 
   const requestedStatus = body.status || 'draft';
   if (requestedStatus !== 'draft') {
-    const perm = checkStoryPermission(auth.admin.role, 'publish');
+    const perm = checkStoryPermission(auth.admin.role, 'publish', await getStoriesModuleSettings());
     if (!perm.allowed) {
       return NextResponse.json({ error: perm.reason }, { status: 403 });
     }
   }
 
-  const story = createStoryV2(body, auth.admin.id);
+  const story = await createStoryV2(body, auth.admin.id);
   return NextResponse.json({ story }, { status: 201, headers: { 'Cache-Control': 'no-store' } });
 }

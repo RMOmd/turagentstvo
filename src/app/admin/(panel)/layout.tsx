@@ -5,7 +5,7 @@ import AdminShell from '@/components/admin/AdminShell';
 
 async function ProtectedAdminLayout({ children }: { children: React.ReactNode }) {
   const admin = await requireAdminPage();
-  const newBookingsCount = getNewBookingsCount();
+  const newBookingsCount = await getNewBookingsCount();
   return <AdminShell admin={admin} newBookingsCount={newBookingsCount}>{children}</AdminShell>;
 }
 

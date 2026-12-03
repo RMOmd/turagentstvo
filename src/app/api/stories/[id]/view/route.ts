@@ -8,7 +8,7 @@ export async function POST(
   context: { params: Promise<{ id: string }> }
 ) {
   const ip = getClientIp(req);
-  const rl = checkRateLimit(`stories-view:${ip}`, 180, 60_000);
+  const rl = await checkRateLimit(`stories-view:${ip}`, 180, 60_000);
   if (!rl.allowed) {
     return NextResponse.json({ error: 'Too many requests' }, { status: 429 });
   }
@@ -25,7 +25,7 @@ export async function POST(
     return NextResponse.json({ error: 'Valid viewerId is required' }, { status: 400 });
   }
 
-  const res = recordStoryView({
+  const res = await recordStoryView({
     storyId,
     viewerId,
     completed: Boolean(body?.completed),

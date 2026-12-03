@@ -1,4 +1,4 @@
-import { getDb } from './db';
+import { getAppDb, isPostgresDriver, resolveDbPath } from './db';
 import { haversineKm } from './geo';
 import { cleanText } from './text-clean';
 import { CityEvent, EventCategory, Hotel } from '@/types/travel';
@@ -214,7 +214,7 @@ const SEED_EUROPE_EVENTS: CityEventInput[] = [
   },
 ];
 
-let eventsSeeded = false;
+let eventsSeededTarget: string | null = null;
 
 function mapEvent(row: Record<string, unknown>): CityEvent {
   return {
@@ -234,10 +234,10 @@ function mapEvent(row: Record<string, unknown>): CityEvent {
   };
 }
 
-export function upsertCityEvents(events: CityEventInput[]): number {
-  const db = getDb();
+export async function upsertCityEvents(events: CityEventInput[]): Promise<number> {
+  const db = await getAppDb();
   const now = new Date().toISOString();
-  const stmt = db.prepare(`
+  const sql = `
     INSERT INTO city_events (
       event_id, country, city, title, category, start_date, end_date,
       venue_name, lat, lng, source_url, updated_at
@@ -254,11 +254,11 @@ export function upsertCityEvents(events: CityEventInput[]): number {
       lng = excluded.lng,
       source_url = excluded.source_url,
       updated_at = excluded.updated_at
-  `);
+  `;
 
   let affected = 0;
   for (const ev of events) {
-    const res = stmt.run(
+    const res = await db.run(sql, [
       cleanText(ev.event_id),
       cleanText(ev.country),
       cleanText(ev.city),
@@ -270,21 +270,22 @@ export function upsertCityEvents(events: CityEventInput[]): number {
       ev.lat,
       ev.lng,
       ev.source_url ?? null,
-      now
-    );
+      now,
+    ]);
     affected += Number(res.changes || 0);
   }
   return affected;
 }
 
-export function ensureEventsSeeded() {
-  if (eventsSeeded) return;
-  const db = getDb();
-  const row = db.prepare('SELECT COUNT(*) as cnt FROM city_events').get() as { cnt: number };
+export async function ensureEventsSeeded(): Promise<void> {
+  const target = isPostgresDriver() ? 'postgres' : resolveDbPath();
+  if (eventsSeededTarget === target) return;
+  const db = await getAppDb();
+  const row = await db.get<{ cnt: number }>('SELECT COUNT(*) as cnt FROM city_events');
   if ((row?.cnt ?? 0) === 0) {
-    upsertCityEvents(SEED_EUROPE_EVENTS);
+    await upsertCityEvents(SEED_EUROPE_EVENTS);
   }
-  eventsSeeded = true;
+  eventsSeededTarget = target;
 }
 
 const CITY_SYNONYMS: Record<string, string[]> = {
@@ -304,9 +305,9 @@ const CITY_SYNONYMS: Record<string, string[]> = {
   athens: ['Athens', 'Афины'],
 };
 
-export function searchCityEvents(params: EventSearchParams = {}): CityEvent[] {
-  ensureEventsSeeded();
-  const db = getDb();
+export async function searchCityEvents(params: EventSearchParams = {}): Promise<CityEvent[]> {
+  await ensureEventsSeeded();
+  const db = await getAppDb();
 
   const where: string[] = [];
   const values: (string | number)[] = [];
@@ -356,9 +357,10 @@ export function searchCityEvents(params: EventSearchParams = {}): CityEvent[] {
 
   const whereClause = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
   const limit = Math.min(Math.max(params.limit ?? 100, 1), 500);
-  const rows = db
-    .prepare(`SELECT * FROM city_events ${whereClause} ORDER BY start_date ASC LIMIT ?`)
-    .all(...values, limit) as Record<string, unknown>[];
+  const rows = await db.query<Record<string, unknown>>(
+    `SELECT * FROM city_events ${whereClause} ORDER BY start_date ASC LIMIT ?`,
+    [...values, limit]
+  );
 
   return rows.map(mapEvent);
 }
@@ -367,13 +369,13 @@ export function searchCityEvents(params: EventSearchParams = {}): CityEvent[] {
  * Привязывает к каждому отелю ближайшее пересекающееся событие в стране/городе
  * с реальной гео-дистанцией по формуле гаверсинусов (в км).
  */
-export function attachNearestEvents(
+export async function attachNearestEvents(
   hotels: Hotel[],
   dateFrom?: string,
   dateTo?: string
-): Hotel[] {
+): Promise<Hotel[]> {
   if (hotels.length === 0) return hotels;
-  const activeEvents = searchCityEvents({ date_from: dateFrom, date_to: dateTo, limit: 250 });
+  const activeEvents = await searchCityEvents({ date_from: dateFrom, date_to: dateTo, limit: 250 });
   if (activeEvents.length === 0) return hotels;
 
   const eventsByCountry = new Map<string, CityEvent[]>();

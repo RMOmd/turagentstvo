@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { getDb } from '@/lib/db';
+import { getAppDb } from '@/lib/db';
 import { getHotelById } from '@/lib/hotels-repo';
 import type { Hotel, HotelSearchParams } from '@/types/travel';
 import { getGeminiConfig } from './gemini-config';
@@ -65,10 +65,10 @@ export function sanitizeUserMessage(raw: string, maxChars: number): string {
     .slice(0, maxChars);
 }
 
-function purgeExpiredSessions(): void {
+async function purgeExpiredSessions(): Promise<void> {
   try {
-    const db = getDb();
-    db.prepare('DELETE FROM ai_chat_sessions WHERE expires_at < ?').run(new Date().toISOString());
+    const db = await getAppDb();
+    await db.run('DELETE FROM ai_chat_sessions WHERE expires_at < ?', [new Date().toISOString()]);
   } catch {
     // Non-fatal cleanup
   }
@@ -111,18 +111,19 @@ function hydrateSessionRow(rawJson: string, sessionId: string): ServerSessionSta
   }
 }
 
-export function loadOrCreateSession(input: AgentExecutionInput): ServerSessionState {
-  purgeExpiredSessions();
-  const db = getDb();
+export async function loadOrCreateSession(input: AgentExecutionInput): Promise<ServerSessionState> {
+  await purgeExpiredSessions();
+  const db = await getAppDb();
   const nowIso = new Date().toISOString();
 
   const candidateId = input.session_id?.trim();
   const validUuid = candidateId && UUID_V4_RE.test(candidateId) ? candidateId : undefined;
 
   if (validUuid) {
-    const row = db
-      .prepare('SELECT state_json, expires_at FROM ai_chat_sessions WHERE session_id = ? LIMIT 1')
-      .get(validUuid) as { state_json?: string; expires_at?: string } | undefined;
+    const row = await db.get<{ state_json?: string; expires_at?: string }>(
+      'SELECT state_json, expires_at FROM ai_chat_sessions WHERE session_id = ? LIMIT 1',
+      [validUuid]
+    );
 
     if (row?.state_json && (!row.expires_at || row.expires_at >= nowIso)) {
       const existing = hydrateSessionRow(row.state_json, validUuid);
@@ -192,7 +193,7 @@ export function loadOrCreateSession(input: AgentExecutionInput): ServerSessionSt
   if (Array.isArray(ctx?.previous_hotels)) {
     for (const h of ctx.previous_hotels.slice(0, 20)) {
       if (h && Number.isInteger(h.id) && h.id > 0) {
-        const verified = getHotelById(h.id);
+        const verified = await getHotelById(h.id);
         if (verified) {
           lastHotels.push(verified);
           if (!shownIds.includes(verified.id)) shownIds.push(verified.id);
@@ -229,8 +230,8 @@ export function loadOrCreateSession(input: AgentExecutionInput): ServerSessionSt
   };
 }
 
-export function saveSession(session: ServerSessionState): void {
-  const db = getDb();
+export async function saveSession(session: ServerSessionState): Promise<void> {
+  const db = await getAppDb();
   const now = new Date();
   const nowIso = now.toISOString();
   const expiresIso = new Date(now.getTime() + SESSION_TTL_MS).toISOString();
@@ -243,14 +244,15 @@ export function saveSession(session: ServerSessionState): void {
     last_events: session.last_events.slice(0, 20),
   });
 
-  db.prepare(
+  await db.run(
     `INSERT INTO ai_chat_sessions (session_id, state_json, created_at, updated_at, expires_at)
      VALUES (?, ?, ?, ?, ?)
      ON CONFLICT(session_id) DO UPDATE SET
        state_json = excluded.state_json,
        updated_at = excluded.updated_at,
-       expires_at = excluded.expires_at`
-  ).run(session.session_id, serialized, nowIso, nowIso, expiresIso);
+       expires_at = excluded.expires_at`,
+    [session.session_id, serialized, nowIso, nowIso, expiresIso]
+  );
 }
 
 /**

@@ -11,7 +11,7 @@ export async function GET(
   if (!Number.isInteger(numericId) || numericId <= 0) {
     return NextResponse.json({ error: 'Invalid story ID' }, { status: 400 });
   }
-  const story = getStoryV2ById(numericId, { forPublic: true });
+  const story = await getStoryV2ById(numericId, { forPublic: true });
   if (!story) {
     return NextResponse.json({ error: 'Story not found' }, { status: 404 });
   }

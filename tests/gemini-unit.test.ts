@@ -20,9 +20,9 @@ import { searchCityEvents } from '@/lib/events-repo';
 import { getFxRatesSnapshot } from '@/lib/fx';
 import type { GeminiRunner } from '@/lib/ai/gemini-types';
 
-test('Budget conversion handles total trip, per night, per person, and missing currency', () => {
-  const { rates } = getFxRatesSnapshot();
-  const trip = convertBudgetToMaxRubPerNight({
+test('Budget conversion handles total trip, per night, per person, and missing currency', async () => {
+  const { rates } = await getFxRatesSnapshot();
+  const trip = await convertBudgetToMaxRubPerNight({
     amount: 1200,
     currency: 'EUR',
     scope: 'total_trip',
@@ -35,7 +35,7 @@ test('Budget conversion handles total trip, per night, per person, and missing c
   assert.equal(trip.currency_used, 'EUR');
   assert.equal(trip.max_price_night_rub, Math.floor(1200 / (7 * rates.EUR)));
 
-  const perNight = convertBudgetToMaxRubPerNight({
+  const perNight = await convertBudgetToMaxRubPerNight({
     amount: 100,
     currency: '€',
     scope: 'per_night',
@@ -45,7 +45,7 @@ test('Budget conversion handles total trip, per night, per person, and missing c
   assert.equal(perNight.ok, true);
   assert.equal(perNight.max_price_night_rub, Math.floor(700 / (7 * rates.EUR)));
 
-  const perPerson = convertBudgetToMaxRubPerNight({
+  const perPerson = await convertBudgetToMaxRubPerNight({
     amount: 500,
     currency: 'USD',
     scope: 'per_person_total',
@@ -57,7 +57,7 @@ test('Budget conversion handles total trip, per night, per person, and missing c
   assert.equal(perPerson.ok, true);
   assert.equal(perPerson.max_price_night_rub, Math.floor(1000 / (7 * rates.USD)));
 
-  const ambiguous = convertBudgetToMaxRubPerNight({
+  const ambiguous = await convertBudgetToMaxRubPerNight({
     amount: 1000,
     scope: 'total_trip',
     nights: 7,
@@ -138,19 +138,19 @@ test('Partial filter patch preserves filters across country change and supports 
   assert.equal(reset.date_from, '2026-12-02');
 });
 
-test('Destination and landmark resolution handles multi-country, multi-city, and Rome vs El Jem', () => {
-  const countries = resolveCountryNames(['Spain', 'Италия', 'Greece']);
+test('Destination and landmark resolution handles multi-country, multi-city, and Rome vs El Jem', async () => {
+  const countries = await resolveCountryNames(['Spain', 'Италия', 'Greece']);
   assert.deepEqual(countries.resolved.sort(), ['Греция', 'Испания', 'Италия'].sort());
 
-  const cities = resolveCities(['Барселона', 'Милан']);
+  const cities = await resolveCities(['Барселона', 'Милан']);
   assert.ok(cities.cities.includes('Barcelona'));
   assert.ok(cities.cities.includes('Milano'));
 
-  const romeColosseum = resolveLandmarkOrPlace('рядом с Колизеем');
+  const romeColosseum = await resolveLandmarkOrPlace('рядом с Колизеем');
   assert.equal(romeColosseum.found, true);
   assert.equal(romeColosseum.poi?.country, 'Италия');
 
-  const elJem = resolveLandmarkOrPlace('амфитеатр Эль-Джем', 'Тунис');
+  const elJem = await resolveLandmarkOrPlace('амфитеатр Эль-Джем', 'Тунис');
   assert.equal(elJem.found, true);
   assert.equal(elJem.poi?.country, 'Тунис');
 });
@@ -216,25 +216,25 @@ test('Gemini resilience falls back to backup free-tier model on 404/503 and does
   assert.deepEqual(badRunnerCalls, ['gemini-3.8-flash']);
 });
 
-test('Regression: repositories support multi-country, multi-city, exclude_ids, and multi-category events', () => {
-  const multiCountry = searchHotels({ countries: ['Испания', 'Италия'], limit: 10 });
+test('Regression: repositories support multi-country, multi-city, exclude_ids, and multi-category events', async () => {
+  const multiCountry = await searchHotels({ countries: ['Испания', 'Италия'], limit: 10 });
   assert.ok(multiCountry.length > 0);
   assert.ok(multiCountry.every((h) => h.country === 'Испания' || h.country === 'Италия'));
 
   const firstId = multiCountry[0].id;
-  const withoutFirst = searchHotels({ countries: ['Испания', 'Италия'], exclude_ids: [firstId], limit: 10 });
+  const withoutFirst = await searchHotels({ countries: ['Испания', 'Италия'], exclude_ids: [firstId], limit: 10 });
   assert.equal(withoutFirst.some((h) => h.id === firstId), false);
 
-  const multiCity = searchHotels({ cities: ['Barcelona', 'Milano'], limit: 10 });
+  const multiCity = await searchHotels({ cities: ['Barcelona', 'Milano'], limit: 10 });
   assert.ok(multiCity.length > 0);
 
-  const events = searchCityEvents({ categories: ['concert', 'festival'], cities: ['Barcelona'], limit: 10 });
+  const events = await searchCityEvents({ categories: ['concert', 'festival'], cities: ['Barcelona'], limit: 10 });
   assert.ok(events.length > 0);
   assert.ok(events.every((e) => e.category === 'concert' || e.category === 'festival'));
 });
 
-test('Reply sanitizer removes duplicate numbered hotel lists for search results but preserves compare/details', () => {
-  const sampleHotels = searchHotels({ limit: 2 });
+test('Reply sanitizer removes duplicate numbered hotel lists for search results but preserves compare/details', async () => {
+  const sampleHotels = await searchHotels({ limit: 2 });
   const noisy = `Вот 2 варианта:\n\n1. ${sampleHotels[0].name} — $1500\n2. ${sampleHotels[1].name} — $1700\n\nКакой из вариантов вас заинтересовал?`;
 
   const cleanedSearch = stripDuplicateHotelListFromReply(noisy, sampleHotels, new Set(['search_hotels']), 'ru');

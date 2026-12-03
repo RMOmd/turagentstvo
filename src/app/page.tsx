@@ -19,18 +19,21 @@ async function LiveTravelWorkspace() {
   toDate.setDate(toDate.getDate() + 7);
   const dateTo = toDate.toISOString().slice(0, 10);
 
-  const countries = getAllCountries();
-  const hotels = searchHotels({
-    sort_by: 'overall_score',
-    date_from: dateFrom,
-    date_to: dateTo,
-    limit: 5000,
-  });
-  const events = searchCityEvents({ date_from: dateFrom, date_to: dateTo, limit: 150 });
-  const stories = getPublicStories();
-  const storiesOverview = getPublicStoriesOverview();
-  const storySettings = getStoriesModuleSettings();
-  const fxRates = getFxRatesSnapshot();
+  const [countries, hotels, events, stories, storiesOverview, storySettings, fxRates] =
+    await Promise.all([
+      getAllCountries(),
+      searchHotels({
+        sort_by: 'overall_score',
+        date_from: dateFrom,
+        date_to: dateTo,
+        limit: 5000,
+      }),
+      searchCityEvents({ date_from: dateFrom, date_to: dateTo, limit: 150 }),
+      getPublicStories(),
+      getPublicStoriesOverview(),
+      getStoriesModuleSettings(),
+      getFxRatesSnapshot(),
+    ]);
 
   return (
     <TravelWorkspace

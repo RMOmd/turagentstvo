@@ -1,4 +1,4 @@
-import { getDb } from '@/lib/db';
+import { getAppDb } from '@/lib/db';
 
 interface JoinUpResolvedHotel {
   id: number;
@@ -249,31 +249,35 @@ export async function scrapeAndUpsertJoinUpHotel(joinUpId: string): Promise<{
   }
   pitch = pitch.replace(/\.{2,}$/, '.');
 
-  const db = getDb();
+  const db = await getAppDb();
   const now = new Date().toISOString();
 
   // Entity Resolution: ищем совпадение в базе по названию и стране, чтобы не плодить дубли
   const cleanName = name.toLowerCase().replace(/\s*(hotel|resort|spa|&|beach|club|\d\*)/g, '').trim().slice(0, 18);
-  const existing = db
-    .prepare('SELECT id, agent_summary FROM hotels WHERE country = ? AND LOWER(name) LIKE ? LIMIT 1')
-    .get(mappedCountry.name, `%${cleanName}%`) as { id: number; agent_summary: string } | undefined;
+  const existing = await db.get<{ id: number; agent_summary: string }>(
+    'SELECT id, agent_summary FROM hotels WHERE country = ? AND LOWER(name) LIKE LOWER(?) LIMIT 1',
+    [mappedCountry.name, `%${cleanName}%`]
+  );
 
   if (existing) {
     const prevSum = JSON.parse(existing.agent_summary);
     prevSum.pitch = pitch;
     prevSum.surroundings_note = `Расположение: ${city}, ${mappedCountry.name}.`;
-    db.prepare(
+    await db.run(
       `UPDATE hotels SET
         image_url = COALESCE(?, image_url),
         full_description = COALESCE(?, full_description),
         full_description_ru = COALESCE(?, full_description_ru),
         pitch_ru = COALESCE(?, pitch_ru),
         lat = ?, lng = ?, agent_summary = ?, updated_at = ?
-       WHERE id = ?`
-    ).run(imageUrl, fullDesc || null, fullDesc || null, pitch, lat, lng, JSON.stringify(prevSum), now, existing.id);
+       WHERE id = ?`,
+      [imageUrl, fullDesc || null, fullDesc || null, pitch, lat, lng, JSON.stringify(prevSum), now, existing.id]
+    );
 
-    db.prepare('INSERT OR IGNORE INTO hotel_source_sync (hotel_id, source, hotel_external_id, last_synced_at) VALUES (?, ?, ?, ?)')
-      .run(existing.id, 'joinup', joinUpId, now);
+    await db.run(
+      'INSERT INTO hotel_source_sync (hotel_id, source, hotel_external_id, last_synced_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING',
+      [existing.id, 'joinup', joinUpId, now]
+    );
 
     return { action: 'updated', name, country: mappedCountry.name };
   }
@@ -287,16 +291,15 @@ export async function scrapeAndUpsertJoinUpHotel(joinUpId: string): Promise<{
     honest_cons: 'Уточняйте детали номеров перед бронью.',
   };
 
-  const res = db
-    .prepare(
-      `INSERT OR IGNORE INTO hotels (
-        slug, name, country, country_code, region, city, stars, price_tier,
-        base_price_night_rub, lat, lng, beach_surface, vibe_tags,
-        food_score, beach_score, sea_distance_m, history_distance_km,
-        kids_score, quiet_score, overall_score, agent_summary, image_url, full_description, full_description_ru, pitch_ru, needs_rescore, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
-    )
-    .run(
+  const res = await db.run(
+    `INSERT INTO hotels (
+      slug, name, country, country_code, region, city, stars, price_tier,
+      base_price_night_rub, lat, lng, beach_surface, vibe_tags,
+      food_score, beach_score, sea_distance_m, history_distance_km,
+      kids_score, quiet_score, overall_score, agent_summary, image_url, full_description, full_description_ru, pitch_ru, needs_rescore, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+    ON CONFLICT DO NOTHING`,
+    [
       slug,
       name,
       mappedCountry.name,
@@ -322,12 +325,15 @@ export async function scrapeAndUpsertJoinUpHotel(joinUpId: string): Promise<{
       fullDesc || null,
       fullDesc || null,
       pitch,
-      now
-    );
+      now,
+    ]
+  );
 
   if (res.changes > 0) {
-    db.prepare('INSERT OR IGNORE INTO hotel_source_sync (hotel_id, source, hotel_external_id, last_synced_at) VALUES (?, ?, ?, ?)')
-      .run(Number(res.lastInsertRowid), 'joinup', joinUpId, now);
+    await db.run(
+      'INSERT INTO hotel_source_sync (hotel_id, source, hotel_external_id, last_synced_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING',
+      [Number(res.lastInsertRowid), 'joinup', joinUpId, now]
+    );
     return { action: 'inserted', name, country: mappedCountry.name };
   }
 

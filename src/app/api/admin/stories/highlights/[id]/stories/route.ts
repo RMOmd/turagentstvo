@@ -23,12 +23,12 @@ export async function POST(
     return NextResponse.json({ error: 'Требуются корректные highlightId и storyId' }, { status: 400 });
   }
 
-  const ok = addStoryToHighlightV2(highlightId, storyId);
+  const ok = await addStoryToHighlightV2(highlightId, storyId);
   if (!ok) {
     return NextResponse.json({ error: 'Highlight или Story не найдены' }, { status: 404 });
   }
 
-  return NextResponse.json(getHighlightV2ById(highlightId), { headers: { 'Cache-Control': 'no-store' } });
+  return NextResponse.json(await getHighlightV2ById(highlightId), { headers: { 'Cache-Control': 'no-store' } });
 }
 
 export async function PATCH(
@@ -45,8 +45,8 @@ export async function PATCH(
     return NextResponse.json({ error: 'Требуется массив orderedStoryIds' }, { status: 400 });
   }
 
-  reorderHighlightStoriesV2(highlightId, body.orderedStoryIds.map(Number));
-  return NextResponse.json(getHighlightV2ById(highlightId), { headers: { 'Cache-Control': 'no-store' } });
+  await reorderHighlightStoriesV2(highlightId, body.orderedStoryIds.map(Number));
+  return NextResponse.json(await getHighlightV2ById(highlightId), { headers: { 'Cache-Control': 'no-store' } });
 }
 
 export async function DELETE(
@@ -66,6 +66,6 @@ export async function DELETE(
     return NextResponse.json({ error: 'Требуются корректные highlightId и storyId' }, { status: 400 });
   }
 
-  removeStoryFromHighlightV2(highlightId, storyId);
-  return NextResponse.json(getHighlightV2ById(highlightId), { headers: { 'Cache-Control': 'no-store' } });
+  await removeStoryFromHighlightV2(highlightId, storyId);
+  return NextResponse.json(await getHighlightV2ById(highlightId), { headers: { 'Cache-Control': 'no-store' } });
 }

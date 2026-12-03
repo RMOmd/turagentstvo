@@ -1,4 +1,4 @@
-import { getDb } from '@/lib/db';
+import { getAppDb } from '@/lib/db';
 import { formatBaseRubPrice, type PublicCurrency } from '@/lib/fx';
 import { getHotelById } from '@/lib/hotels-repo';
 import type { Lang } from '@/lib/i18n';
@@ -118,13 +118,14 @@ export async function verifyTurnstileToken(token: unknown, remoteIp: string): Pr
   }
 }
 
-export function validateBookingRequest(
+export async function validateBookingRequest(
   body: BookingInput,
   todayIso = new Date().toISOString().slice(0, 10)
-):
+): Promise<
   | { ok: true; honeypot: true }
   | { ok: true; honeypot: false; data: ValidatedBookingPayload }
-  | { ok: false; status: number; error: string } {
+  | { ok: false; status: number; error: string }
+> {
   const lang = resolveLang(body.lang);
   const msg = ERRORS[lang];
 
@@ -154,7 +155,7 @@ export function validateBookingRequest(
     return { ok: false, status: 400, error: msg.invalidHotel };
   }
 
-  const hotel = getHotelById(hotelId);
+  const hotel = await getHotelById(hotelId);
   if (!hotel) {
     return { ok: false, status: 404, error: msg.invalidHotel };
   }
@@ -187,7 +188,7 @@ export function validateBookingRequest(
   const currency: PublicCurrency =
     body.currency === 'USD' || body.currency === 'EUR' || body.currency === 'MDL' ? body.currency : 'MDL';
 
-  const totalDisplay = formatBaseRubPrice(hotel.base_price_night_rub * nights, currency);
+  const totalDisplay = await formatBaseRubPrice(hotel.base_price_night_rub * nights, currency);
   const clientTotalDisplay =
     typeof body.total_display === 'string' && body.total_display.trim()
       ? cleanText(body.total_display).slice(0, 64)
@@ -214,17 +215,15 @@ export function validateBookingRequest(
   };
 }
 
-export function createBookingRecord(payload: ValidatedBookingPayload): number {
-  const db = getDb();
-  const res = db
-    .prepare(
-      `INSERT INTO bookings (
-        hotel_id, hotel_name, departure_city, date_from, date_to,
-        guests, children, nights, total_display, client_total_display,
-        client_name, client_contact, status, consent_at, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?)`
-    )
-    .run(
+export async function createBookingRecord(payload: ValidatedBookingPayload): Promise<number> {
+  const db = await getAppDb();
+  const res = await db.run(
+    `INSERT INTO bookings (
+      hotel_id, hotel_name, departure_city, date_from, date_to,
+      guests, children, nights, total_display, client_total_display,
+      client_name, client_contact, status, consent_at, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?)`,
+    [
       payload.hotelId,
       payload.hotelName,
       payload.departureCity,
@@ -238,8 +237,9 @@ export function createBookingRecord(payload: ValidatedBookingPayload): number {
       payload.clientName,
       payload.clientContact,
       payload.consentAt,
-      new Date().toISOString()
-    );
+      new Date().toISOString(),
+    ]
+  );
   return Number(res.lastInsertRowid);
 }
 
@@ -275,8 +275,8 @@ export async function notifyBookingTelegram(bookingId: number, payload: Validate
   }
 }
 
-export function getNewBookingsCount(): number {
-  const db = getDb();
-  const row = db.prepare("SELECT COUNT(*) as c FROM bookings WHERE status = 'new'").get() as { c: number };
+export async function getNewBookingsCount(): Promise<number> {
+  const db = await getAppDb();
+  const row = await db.get<{ c: number }>("SELECT COUNT(*) as c FROM bookings WHERE status = 'new'");
   return Number(row?.c ?? 0);
 }

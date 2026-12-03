@@ -6,7 +6,7 @@ export async function GET(req: NextRequest) {
   const viewerId =
     validateViewerId(req.nextUrl.searchParams.get('viewerId')) ??
     validateViewerId(req.headers.get('x-viewer-id'));
-  const highlights = listHighlightsV2({ forPublic: true, viewerId });
+  const highlights = await listHighlightsV2({ forPublic: true, viewerId });
   return NextResponse.json(
     { highlights, count: highlights.length },
     { headers: { 'Cache-Control': 'no-store' } }

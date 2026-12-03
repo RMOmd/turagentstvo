@@ -11,7 +11,7 @@ import { checkRateLimit } from '@/lib/rate-limit';
 
 export async function POST(req: NextRequest) {
   const clientIp = getClientIp(req);
-  const rl = checkRateLimit(`booking:${clientIp}`, 5, 3_600_000);
+  const rl = await checkRateLimit(`booking:${clientIp}`, 5, 3_600_000);
   if (!rl.allowed) {
     return NextResponse.json(
       { error: 'Слишком много заявок. Попробуйте позже.' },
@@ -20,7 +20,7 @@ export async function POST(req: NextRequest) {
   }
 
   const body = (await req.json().catch(() => ({}))) as BookingInput;
-  const validated = validateBookingRequest(body);
+  const validated = await validateBookingRequest(body);
 
   if (!validated.ok) {
     return NextResponse.json({ error: validated.error }, { status: validated.status });
@@ -38,7 +38,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const bookingId = createBookingRecord(validated.data);
+  const bookingId = await createBookingRecord(validated.data);
   await notifyBookingTelegram(bookingId, validated.data);
 
   return NextResponse.json({

@@ -4,6 +4,7 @@ import {
   checkStoryPermission,
   cleanupUnusedStoryMedia,
   deleteStoryMedia,
+  getStoriesModuleSettings,
   listStoryMedia,
 } from '@/lib/stories-v2-repo';
 import type { StoryMediaType } from '@/types/stories';
@@ -17,7 +18,7 @@ export async function GET(req: NextRequest) {
     typeParam === 'image' || typeParam === 'video' ? typeParam : undefined;
   const search = req.nextUrl.searchParams.get('search') ?? undefined;
 
-  const media = listStoryMedia({ type, search });
+  const media = await listStoryMedia({ type, search });
   return NextResponse.json(
     { media, count: media.length },
     { headers: { 'Cache-Control': 'no-store' } }
@@ -28,7 +29,7 @@ export async function POST(req: NextRequest) {
   const auth = await requireAdminApi();
   if (auth.error) return auth.error;
 
-  const perm = checkStoryPermission(auth.admin.role, 'delete');
+  const perm = checkStoryPermission(auth.admin.role, 'delete', await getStoriesModuleSettings());
   if (!perm.allowed) {
     return NextResponse.json({ error: perm.reason }, { status: 403 });
   }
@@ -46,7 +47,7 @@ export async function DELETE(req: NextRequest) {
   const auth = await requireAdminApi();
   if (auth.error) return auth.error;
 
-  const perm = checkStoryPermission(auth.admin.role, 'delete');
+  const perm = checkStoryPermission(auth.admin.role, 'delete', await getStoriesModuleSettings());
   if (!perm.allowed) {
     return NextResponse.json({ error: perm.reason }, { status: 403 });
   }

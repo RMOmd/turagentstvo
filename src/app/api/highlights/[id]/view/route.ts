@@ -8,7 +8,7 @@ export async function POST(
   context: { params: Promise<{ id: string }> }
 ) {
   const ip = getClientIp(req);
-  const rl = checkRateLimit(`highlights-view:${ip}`, 180, 60_000);
+  const rl = await checkRateLimit(`highlights-view:${ip}`, 180, 60_000);
   if (!rl.allowed) {
     return NextResponse.json({ error: 'Too many requests' }, { status: 429 });
   }
@@ -29,7 +29,7 @@ export async function POST(
     ? body.seenStoryIds.map(Number).filter((n) => Number.isInteger(n) && n > 0)
     : [];
 
-  const res = recordHighlightView({
+  const res = await recordHighlightView({
     highlightId,
     viewerId,
     seenStoryIds,

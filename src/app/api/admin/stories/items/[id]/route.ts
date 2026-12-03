@@ -3,6 +3,7 @@ import { requireAdminApi } from '@/lib/admin/auth';
 import {
   checkStoryPermission,
   deleteStoryV2,
+  getStoriesModuleSettings,
   getStoryV2ById,
   StoryItemInput,
   updateStoryV2,
@@ -21,7 +22,7 @@ export async function GET(
     return NextResponse.json({ error: 'Invalid story ID' }, { status: 400 });
   }
 
-  const story = getStoryV2ById(storyId);
+  const story = await getStoryV2ById(storyId);
   if (!story) {
     return NextResponse.json({ error: 'Story not found' }, { status: 404 });
   }
@@ -41,7 +42,7 @@ export async function PATCH(
     return NextResponse.json({ error: 'Invalid story ID' }, { status: 400 });
   }
 
-  const existing = getStoryV2ById(storyId);
+  const existing = await getStoryV2ById(storyId);
   if (!existing) {
     return NextResponse.json({ error: 'Story not found' }, { status: 404 });
   }
@@ -55,13 +56,13 @@ export async function PATCH(
     body.status !== undefined &&
     (body.status === 'published' || body.status === 'scheduled' || body.status !== existing.status);
   if (publishChanged) {
-    const perm = checkStoryPermission(auth.admin.role, 'publish');
+    const perm = checkStoryPermission(auth.admin.role, 'publish', await getStoriesModuleSettings());
     if (!perm.allowed) {
       return NextResponse.json({ error: perm.reason }, { status: 403 });
     }
   }
 
-  const story = updateStoryV2(storyId, body, auth.admin.id);
+  const story = await updateStoryV2(storyId, body, auth.admin.id);
   return NextResponse.json({ story }, { headers: { 'Cache-Control': 'no-store' } });
 }
 
@@ -72,7 +73,7 @@ export async function DELETE(
   const auth = await requireAdminApi();
   if (auth.error) return auth.error;
 
-  const perm = checkStoryPermission(auth.admin.role, 'delete');
+  const perm = checkStoryPermission(auth.admin.role, 'delete', await getStoriesModuleSettings());
   if (!perm.allowed) {
     return NextResponse.json({ error: perm.reason }, { status: 403 });
   }
@@ -83,7 +84,7 @@ export async function DELETE(
     return NextResponse.json({ error: 'Invalid story ID' }, { status: 400 });
   }
 
-  const ok = deleteStoryV2(storyId);
+  const ok = await deleteStoryV2(storyId);
   if (!ok) {
     return NextResponse.json({ error: 'Story not found' }, { status: 404 });
   }

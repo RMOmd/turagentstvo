@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAdminApi } from '@/lib/admin/auth';
-import { getDb } from '@/lib/db';
+import { getAppDb } from '@/lib/db';
 import { ensureSeeded } from '@/lib/seed';
 import { DISCOVER_COUNTRIES } from '@/lib/sync/discover-hotels';
 
@@ -25,7 +25,7 @@ export async function POST(req: NextRequest) {
   const auth = await requireAdminApi({ requireSuperadmin: true });
   if (auth.error) return auth.error;
 
-  ensureSeeded();
+  await ensureSeeded();
   const body = (await req.json()) as {
     country_code: string;
     hotels: ImportHotelItem[];
@@ -37,16 +37,17 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: `Unsupported country_code: ${code}` }, { status: 400 });
   }
 
-  const db = getDb();
-  const insertHotel = db.prepare(`
-    INSERT OR IGNORE INTO hotels (
+  const db = await getAppDb();
+  const insertHotelSql = `
+    INSERT INTO hotels (
       slug, name, country, country_code, region, city, stars, price_tier,
       base_price_night_rub, lat, lng, beach_surface, vibe_tags,
       food_score, beach_score, sea_distance_m, history_distance_km,
       kids_score, quiet_score, overall_score, agent_summary, needs_rescore,
       status, data_quality, updated_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'draft', 'needs_verification', ?)
-  `);
+    ON CONFLICT DO NOTHING
+  `;
 
   const now = new Date().toISOString();
   let inserted = 0;
@@ -68,7 +69,7 @@ export async function POST(req: NextRequest) {
       honest_cons: 'Черновик из OSM: оценки, пляж и цены не заполнены.',
     };
 
-    const r = insertHotel.run(
+    const r = await db.run(insertHotelSql, [
       slug,
       h.name,
       target.name,
@@ -90,8 +91,8 @@ export async function POST(req: NextRequest) {
       0,
       0,
       JSON.stringify(summary),
-      now
-    );
+      now,
+    ]);
     if (r.changes > 0) inserted++;
   }
 

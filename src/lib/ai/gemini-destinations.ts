@@ -87,12 +87,12 @@ const REGION_SYNONYMS: Array<[RegExp, WorldRegion]> = [
   [/океан|oceania/i, 'Oceania'],
 ];
 
-export function resolveCountryNames(inputs: string[]): {
+export async function resolveCountryNames(inputs: string[]): Promise<{
   resolved: string[];
   unmatched: string[];
   allCountries: CountryInfo[];
-} {
-  const allCountries = getAllCountries();
+}> {
+  const allCountries = await getAllCountries();
   const byLower = new Map<string, string>();
   for (const c of allCountries) {
     byLower.set(c.name.toLowerCase(), c.name);
@@ -211,12 +211,15 @@ const CITY_CANONICAL_ALIASES: Record<string, { city: string; country?: string }>
   сусс: { city: 'Sousse', country: 'Тунис' },
 };
 
-export function resolveCities(inputs: string[], activeCountries?: string[]): {
+export async function resolveCities(
+  inputs: string[],
+  activeCountries?: string[]
+): Promise<{
   cities: string[];
   inferredCountries: string[];
   unmatched: string[];
-} {
-  const dbCities = getAvailableCities(activeCountries?.length ? activeCountries : undefined);
+}> {
+  const dbCities = await getAvailableCities(activeCountries?.length ? activeCountries : undefined);
   const resolvedCities = new Set<string>();
   const inferredCountries = new Set<string>();
   const unmatched: string[] = [];
@@ -260,15 +263,15 @@ export function resolveCities(inputs: string[], activeCountries?: string[]): {
   };
 }
 
-export function resolveLandmarkOrPlace(
+export async function resolveLandmarkOrPlace(
   query: string,
   countryHint?: string
-): {
+): Promise<{
   found: boolean;
   ambiguous?: boolean;
   candidates?: LandmarkPoi[];
   poi?: { label: string; country: string; city?: string; lat: number; lng: number; source: 'landmark' | 'city_event' };
-} {
+}> {
   const lower = query.trim().toLowerCase();
   if (!lower) return { found: false };
 
@@ -306,8 +309,8 @@ export function resolveLandmarkOrPlace(
     return { found: false, ambiguous: true, candidates: matches };
   }
 
-  // Fallback to city_events venue coordinates in SQLite
-  const events = searchCityEvents({ country: countryHint, limit: 250 });
+  // Fallback to city_events venue coordinates in DB
+  const events = await searchCityEvents({ country: countryHint, limit: 250 });
   const evMatch = events.find(
     (e) =>
       e.title.toLowerCase().includes(lower) ||

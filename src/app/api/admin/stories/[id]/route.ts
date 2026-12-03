@@ -20,7 +20,7 @@ export async function PATCH(
     return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
   }
 
-  const updated = updateStory(storyId, body, auth.admin.id);
+  const updated = await updateStory(storyId, body, auth.admin.id);
   if (!updated) {
     return NextResponse.json({ error: 'Story not found' }, { status: 404 });
   }
@@ -41,7 +41,7 @@ export async function DELETE(
     return NextResponse.json({ error: 'Invalid story id' }, { status: 400 });
   }
 
-  const deleted = deleteStory(storyId);
+  const deleted = await deleteStory(storyId);
   if (!deleted) {
     return NextResponse.json({ error: 'Story not found' }, { status: 404 });
   }

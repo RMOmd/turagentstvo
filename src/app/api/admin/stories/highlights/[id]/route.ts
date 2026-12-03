@@ -4,6 +4,7 @@ import {
   checkStoryPermission,
   deleteHighlightV2,
   getHighlightV2ById,
+  getStoriesModuleSettings,
   HighlightInput,
   updateHighlightV2,
 } from '@/lib/stories-v2-repo';
@@ -21,7 +22,7 @@ export async function GET(
     return NextResponse.json({ error: 'Invalid highlight ID' }, { status: 400 });
   }
 
-  const data = getHighlightV2ById(highlightId);
+  const data = await getHighlightV2ById(highlightId);
   if (!data) {
     return NextResponse.json({ error: 'Highlight not found' }, { status: 404 });
   }
@@ -41,7 +42,7 @@ export async function PATCH(
     return NextResponse.json({ error: 'Invalid highlight ID' }, { status: 400 });
   }
 
-  const existing = getHighlightV2ById(highlightId);
+  const existing = await getHighlightV2ById(highlightId);
   if (!existing) {
     return NextResponse.json({ error: 'Highlight not found' }, { status: 404 });
   }
@@ -52,13 +53,13 @@ export async function PATCH(
   }
 
   if (body.status !== undefined && body.status !== existing.highlight.status) {
-    const perm = checkStoryPermission(auth.admin.role, 'publish');
+    const perm = checkStoryPermission(auth.admin.role, 'publish', await getStoriesModuleSettings());
     if (!perm.allowed) {
       return NextResponse.json({ error: perm.reason }, { status: 403 });
     }
   }
 
-  const highlight = updateHighlightV2(highlightId, body, auth.admin.id);
+  const highlight = await updateHighlightV2(highlightId, body, auth.admin.id);
   return NextResponse.json({ highlight }, { headers: { 'Cache-Control': 'no-store' } });
 }
 
@@ -69,7 +70,7 @@ export async function DELETE(
   const auth = await requireAdminApi();
   if (auth.error) return auth.error;
 
-  const perm = checkStoryPermission(auth.admin.role, 'delete');
+  const perm = checkStoryPermission(auth.admin.role, 'delete', await getStoriesModuleSettings());
   if (!perm.allowed) {
     return NextResponse.json({ error: perm.reason }, { status: 403 });
   }
@@ -80,7 +81,7 @@ export async function DELETE(
     return NextResponse.json({ error: 'Invalid highlight ID' }, { status: 400 });
   }
 
-  const ok = deleteHighlightV2(highlightId);
+  const ok = await deleteHighlightV2(highlightId);
   if (!ok) {
     return NextResponse.json({ error: 'Highlight not found' }, { status: 404 });
   }

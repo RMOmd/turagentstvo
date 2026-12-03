@@ -6,7 +6,7 @@ export async function GET() {
   const auth = await requireAdminApi();
   if (auth.error) return auth.error;
 
-  const stories = listAllStories();
+  const stories = await listAllStories();
   return NextResponse.json(
     { stories, count: stories.length },
     { headers: { 'Cache-Control': 'no-store' } }
@@ -25,7 +25,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const created = createStory(body, auth.admin.id);
+  const created = await createStory(body, auth.admin.id);
   return NextResponse.json(
     { story: created },
     { status: 201, headers: { 'Cache-Control': 'no-store' } }
