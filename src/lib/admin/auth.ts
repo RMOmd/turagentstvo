@@ -2,13 +2,20 @@ import crypto from 'node:crypto';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { connection, NextResponse } from 'next/server';
-import { getDb } from '@/lib/db';
+import { getDb, resolveDbPath } from '@/lib/db';
 import { AdminRole, AdminUser } from '@/types/admin';
 
 export const ADMIN_SESSION_COOKIE = 'aeroroute_admin_session';
+export const MIN_ADMIN_PASSWORD_LENGTH = 12;
 const SESSION_TTL_DAYS = 7;
 
-let adminSeedChecked = false;
+let adminSeedCheckedPath: string | null = null;
+let missingSeedWarnedPath: string | null = null;
+
+export function resetAdminSeedCheckForTests(): void {
+  adminSeedCheckedPath = null;
+  missingSeedWarnedPath = null;
+}
 
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -33,21 +40,49 @@ export function verifyPassword(password: string, stored: string): boolean {
 }
 
 export function ensureAdminSeeded(): void {
-  if (adminSeedChecked) return;
+  const dbPath = resolveDbPath();
+  if (adminSeedCheckedPath === dbPath) return;
+
   const db = getDb();
   const row = db.prepare('SELECT COUNT(*) as cnt FROM admin_users').get() as { cnt: number };
-  if ((row?.cnt ?? 0) === 0) {
-    const email = (process.env.INITIAL_ADMIN_EMAIL || 'admin@aeroroute.md').trim().toLowerCase();
-    const password = process.env.INITIAL_ADMIN_PASSWORD || 'AeroRoute2026!';
-    const name = process.env.INITIAL_ADMIN_NAME || 'Главный администратор';
-    const now = new Date().toISOString();
-
-    db.prepare(
-      `INSERT OR IGNORE INTO admin_users (email, name, password_hash, role, is_active, created_at)
-       VALUES (?, ?, ?, 'superadmin', 1, ?)`
-    ).run(email, name, hashPassword(password), now);
+  if ((row?.cnt ?? 0) > 0) {
+    adminSeedCheckedPath = dbPath;
+    return;
   }
-  adminSeedChecked = true;
+
+  const email = process.env.INITIAL_ADMIN_EMAIL?.trim().toLowerCase() || '';
+  const password = process.env.INITIAL_ADMIN_PASSWORD?.trim() || '';
+  const name = process.env.INITIAL_ADMIN_NAME?.trim() || 'Главный администратор';
+
+  if (!email || !password) {
+    if (missingSeedWarnedPath !== dbPath) {
+      missingSeedWarnedPath = dbPath;
+      console.warn(
+        '[admin/auth] Таблица admin_users пуста, а INITIAL_ADMIN_EMAIL / INITIAL_ADMIN_PASSWORD не заданы. ' +
+          'Первый суперадмин не создан. Задайте эти переменные окружения или выполните: ' +
+          'node scripts/create-admin.mjs --email admin@example.com --password "<минимум-12-символов>"'
+      );
+    }
+    return;
+  }
+
+  if (password.length < MIN_ADMIN_PASSWORD_LENGTH) {
+    if (missingSeedWarnedPath !== dbPath) {
+      missingSeedWarnedPath = dbPath;
+      console.warn(
+        `[admin/auth] INITIAL_ADMIN_PASSWORD слишком короткий (требуется минимум ${MIN_ADMIN_PASSWORD_LENGTH} символов). Суперадмин не создан.`
+      );
+    }
+    return;
+  }
+
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT OR IGNORE INTO admin_users (email, name, password_hash, role, is_active, created_at)
+     VALUES (?, ?, ?, 'superadmin', 1, ?)`
+  ).run(email, name, hashPassword(password), now);
+
+  adminSeedCheckedPath = dbPath;
 }
 
 export function mapAdminUser(row: Record<string, unknown>): AdminUser {

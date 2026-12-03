@@ -64,8 +64,8 @@ export default function AdminUsersManager({ initialUsers, currentAdminId }: Prop
   }
 
   async function handleResetPassword(id: number) {
-    if (newPass.trim().length < 6) {
-      setError('Новый пароль должен быть не короче 6 символов');
+    if (newPass.trim().length < 12) {
+      setError('Новый пароль должен быть не короче 12 символов');
       return;
     }
     setError('');
@@ -130,10 +130,10 @@ export default function AdminUsersManager({ initialUsers, currentAdminId }: Prop
           <input
             type="password"
             required
-            minLength={6}
+            minLength={12}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            placeholder="Пароль (от 6 символов)"
+            placeholder="Пароль (от 12 символов)"
             className="rounded-xl border border-[#0F1419]/15 px-3 py-2 text-xs outline-none focus:border-[#007A87]"
           />
           <select

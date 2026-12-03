@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
-import { hashPassword, listAdminUsers, mapAdminUser, requireAdminApi } from '@/lib/admin/auth';
+import { hashPassword, listAdminUsers, mapAdminUser, MIN_ADMIN_PASSWORD_LENGTH, requireAdminApi } from '@/lib/admin/auth';
 import type { AdminRole } from '@/types/admin';
 
 export async function GET() {
@@ -26,9 +26,9 @@ export async function POST(req: NextRequest) {
   const password = body.password || '';
   const role: AdminRole = body.role === 'superadmin' ? 'superadmin' : 'editor';
 
-  if (!email || !name || password.length < 6) {
+  if (!email || !name || password.length < MIN_ADMIN_PASSWORD_LENGTH) {
     return NextResponse.json(
-      { error: 'Укажите email, имя и пароль (минимум 6 символов)' },
+      { error: `Укажите email, имя и пароль (минимум ${MIN_ADMIN_PASSWORD_LENGTH} символов)` },
       { status: 400 }
     );
   }

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
-import { hashPassword, mapAdminUser, requireAdminApi } from '@/lib/admin/auth';
+import { hashPassword, mapAdminUser, MIN_ADMIN_PASSWORD_LENGTH, requireAdminApi } from '@/lib/admin/auth';
 import type { AdminRole } from '@/types/admin';
 
 export async function PATCH(
@@ -48,9 +48,16 @@ export async function PATCH(
     userId
   );
 
-  if (body.password && body.password.trim().length >= 6) {
+  if (body.password !== undefined && body.password.trim() !== '') {
+    const trimmedPassword = body.password.trim();
+    if (trimmedPassword.length < MIN_ADMIN_PASSWORD_LENGTH) {
+      return NextResponse.json(
+        { error: `Пароль должен содержать минимум ${MIN_ADMIN_PASSWORD_LENGTH} символов` },
+        { status: 400 }
+      );
+    }
     db.prepare('UPDATE admin_users SET password_hash = ? WHERE id = ?').run(
-      hashPassword(body.password.trim()),
+      hashPassword(trimmedPassword),
       userId
     );
   }
