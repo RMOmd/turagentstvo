@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getGeminiConfig } from '@/lib/ai/gemini-config';
 import { runTravelAgent } from '@/lib/ai/gemini-agent';
-import { getUserFriendlyErrorMessage, sanitizeSensitiveText } from '@/lib/ai/gemini-errors';
+import { GeminiAgentError, getUserFriendlyErrorMessage, sanitizeSensitiveText } from '@/lib/ai/gemini-errors';
+import { consumeDailyAiRequestBudget } from '@/lib/ai/usage-budget';
+import { getClientIp } from '@/lib/client-ip';
+import { checkRateLimit } from '@/lib/rate-limit';
 import type { AgentQueryContext } from '@/lib/agent/travel-agent';
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -9,39 +12,10 @@ const RATE_WINDOW_MS = 60_000;
 const RATE_MAX_REQUESTS = 25;
 const CHAT_SESSION_COOKIE = 'aeroroute_chat_session';
 
-const rateBuckets = new Map<string, number[]>();
-
-function checkRateLimit(key: string): { allowed: boolean; retryAfterSec?: number } {
-  const now = Date.now();
-  const windowStart = now - RATE_WINDOW_MS;
-  const existing = (rateBuckets.get(key) ?? []).filter((ts) => ts > windowStart);
-
-  if (existing.length >= RATE_MAX_REQUESTS) {
-    const oldest = existing[0] ?? now;
-    const retryAfterSec = Math.max(1, Math.ceil((oldest + RATE_WINDOW_MS - now) / 1000));
-    rateBuckets.set(key, existing);
-    return { allowed: false, retryAfterSec };
-  }
-
-  existing.push(now);
-  rateBuckets.set(key, existing);
-
-  if (rateBuckets.size > 2000) {
-    for (const [bucketKey, timestamps] of rateBuckets.entries()) {
-      if (timestamps.every((ts) => ts <= windowStart)) {
-        rateBuckets.delete(bucketKey);
-      }
-    }
-  }
-
-  return { allowed: true };
-}
-
-function getClientKey(req: NextRequest, cookieSessionId?: string): string {
-  const fwd = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim();
-  const realIp = req.headers.get('x-real-ip')?.trim();
-  const ip = fwd || realIp || 'local';
-  return `${ip}:${cookieSessionId || 'anon'}`;
+function detectChatLang(text: string): 'ru' | 'ro' | 'en' {
+  if (/[а-яА-ЯёЁ]/.test(text)) return 'ru';
+  if (/[ăâîșțĂÂÎȘȚ]/.test(text) || /\b(vreau|hoteluri|plaja|buna|cazare)\b/i.test(text)) return 'ro';
+  return 'en';
 }
 
 function mapErrorCodeToHttpStatus(code?: string): number {
@@ -51,6 +25,7 @@ function mapErrorCodeToHttpStatus(code?: string): number {
     case 'INPUT_TOO_LARGE':
       return 400;
     case 'RATE_LIMITED':
+    case 'DAILY_BUDGET_EXCEEDED':
       return 429;
     case 'TIMEOUT':
       return 504;
@@ -126,20 +101,15 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const rate = checkRateLimit(getClientKey(req, cookieSessionId));
+  const lang = detectChatLang(trimmedMessage);
+  const clientIp = getClientIp(req);
+  const rate = checkRateLimit(`chat:${clientIp}`, RATE_MAX_REQUESTS, RATE_WINDOW_MS);
   if (!rate.allowed) {
     return NextResponse.json(
       {
         reply: getUserFriendlyErrorMessage(
-          {
-            code: 'RATE_LIMITED',
-            httpStatus: 429,
-            retryable: true,
-            shouldFallbackModel: false,
-            name: 'RateLimit',
-            message: 'Too many requests',
-          },
-          /[а-яА-ЯёЁ]/.test(trimmedMessage) ? 'ru' : 'en'
+          new GeminiAgentError('RATE_LIMITED', 'Too many requests', { httpStatus: 429, retryable: true }),
+          lang
         ),
         hotels: [],
         applied_filters: {},
@@ -149,7 +119,29 @@ export async function POST(req: NextRequest) {
       {
         status: 429,
         headers: {
-          'Retry-After': String(rate.retryAfterSec ?? 15),
+          'Retry-After': String(rate.retryAfterSec || 15),
+          'Cache-Control': 'no-store',
+        },
+      }
+    );
+  }
+
+  const dailyBudget = consumeDailyAiRequestBudget();
+  if (!dailyBudget.allowed) {
+    return NextResponse.json(
+      {
+        reply: getUserFriendlyErrorMessage(
+          new GeminiAgentError('DAILY_BUDGET_EXCEEDED', 'Daily AI budget exceeded', { httpStatus: 429 }),
+          lang
+        ),
+        hotels: [],
+        applied_filters: {},
+        follow_up_questions: [],
+        error_code: 'DAILY_BUDGET_EXCEEDED',
+      },
+      {
+        status: 429,
+        headers: {
           'Cache-Control': 'no-store',
         },
       }
@@ -184,6 +176,7 @@ export async function POST(req: NextRequest) {
         httpOnly: true,
         sameSite: 'lax',
         path: '/',
+        secure: process.env.NODE_ENV === 'production',
         maxAge: 60 * 60 * 24,
       });
     }

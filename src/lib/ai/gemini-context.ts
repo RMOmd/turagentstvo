@@ -11,7 +11,7 @@ import type {
 } from './gemini-types';
 
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
-const SESSION_ID_RE = /^[A-Za-z0-9_-]{8,80}$/;
+const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function createDefaultTripProfile(
   clientCtx?: AgentExecutionInput['client_context']
@@ -117,15 +117,15 @@ export function loadOrCreateSession(input: AgentExecutionInput): ServerSessionSt
   const nowIso = new Date().toISOString();
 
   const candidateId = input.session_id?.trim();
-  const validId = candidateId && SESSION_ID_RE.test(candidateId) ? candidateId : undefined;
+  const validUuid = candidateId && UUID_V4_RE.test(candidateId) ? candidateId : undefined;
 
-  if (validId) {
+  if (validUuid) {
     const row = db
       .prepare('SELECT state_json, expires_at FROM ai_chat_sessions WHERE session_id = ? LIMIT 1')
-      .get(validId) as { state_json?: string; expires_at?: string } | undefined;
+      .get(validUuid) as { state_json?: string; expires_at?: string } | undefined;
 
     if (row?.state_json && (!row.expires_at || row.expires_at >= nowIso)) {
-      const existing = hydrateSessionRow(row.state_json, validId);
+      const existing = hydrateSessionRow(row.state_json, validUuid);
       if (existing) {
         // Merge explicitly safe UI trip parameters (dates, departure city, currency, party size)
         const trip = existing.trip_profile;
@@ -158,7 +158,8 @@ export function loadOrCreateSession(input: AgentExecutionInput): ServerSessionSt
     }
   }
 
-  const sessionId = validId || generateSessionId();
+  // Сервер сам выдаёт UUID сессии: неизвестный или неподтверждённый клиентский ID не принимается
+  const sessionId = generateSessionId();
   const tripProfile = createDefaultTripProfile(input.client_context);
   const initialFilters: HotelSearchParams = {};
   if (tripProfile.date_from) initialFilters.date_from = tripProfile.date_from;

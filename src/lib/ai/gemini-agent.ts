@@ -18,6 +18,7 @@ import {
 } from './gemini-errors';
 import { buildSystemInstruction } from './gemini-system-prompt';
 import { executeToolCall } from './gemini-tools';
+import { consumeDailyModelCallBudget } from './usage-budget';
 import type {
   AgentChannel,
   AgentExecutionInput,
@@ -349,6 +350,15 @@ export async function runTravelAgent(
     const maxLoopIterations = Math.max(1, config.maxToolCalls);
 
     for (let step = 0; step < maxLoopIterations; step += 1) {
+      const modelBudget = consumeDailyModelCallBudget();
+      if (!modelBudget.allowed) {
+        throw new GeminiAgentError('DAILY_BUDGET_EXCEEDED', 'Daily Gemini model call limit exceeded', {
+          httpStatus: 429,
+          retryable: false,
+          shouldFallbackModel: false,
+        });
+      }
+
       const res = await callGeminiWithResilience(runner, config, {
         systemInstruction,
         contents,

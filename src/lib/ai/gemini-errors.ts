@@ -4,6 +4,7 @@ export type GeminiErrorCode =
   | 'AUTH_ERROR'
   | 'MODEL_NOT_FOUND'
   | 'RATE_LIMITED'
+  | 'DAILY_BUDGET_EXCEEDED'
   | 'PROVIDER_UNAVAILABLE'
   | 'TIMEOUT'
   | 'NETWORK_ERROR'
@@ -168,6 +169,15 @@ export function getUserFriendlyErrorMessage(err: GeminiAgentError, lang: 'ru' | 
     if (lang === 'ro') return 'Serviciul AI nu este configurat momentan. Verificați setările serverului și încercați mai târziu.';
     if (lang === 'en') return 'AI assistant is not configured on the server yet. Please contact the administrator.';
     return 'AI-ассистент сейчас не настроен на сервере (проверьте GEMINI_API_KEY). Попробуйте чуть позже или используйте фильтры каталога.';
+  }
+  if (err.code === 'DAILY_BUDGET_EXCEEDED') {
+    if (lang === 'ro') {
+      return 'Limita zilnică a consultantului AI a fost atinsă. Puteți continua căutarea prin filtrele catalogului sau reveniți mâine.';
+    }
+    if (lang === 'en') {
+      return 'The daily AI assistant budget has been reached. You can still browse all tours using the catalog filters or check back tomorrow.';
+    }
+    return 'Суточный лимит обращений к AI-консультанту исчерпан. Пожалуйста, воспользуйтесь фильтрами каталога или повторите завтра.';
   }
   if (err.code === 'RATE_LIMITED') {
     if (lang === 'ro') return 'Limita temporară de cereri AI a fost atinsă. Încercați peste câteva secunde.';

@@ -37,7 +37,7 @@ function createScriptedRunner(
 }
 
 test('Integration: Function calling loop, partial filter inheritance, pagination, comparison, and booking', async () => {
-  const sessionId = `test-sess-${Date.now()}`;
+  const clientCandidateId = `test-sess-${Date.now()}`;
 
   // Turn 1: Search Greece, 5*, score >= 8, budget <= 2000 EUR for 7 nights
   const runner1 = createScriptedRunner((_i, _txt, hasFnResp) => {
@@ -66,13 +66,16 @@ test('Integration: Function calling loop, partial filter inheritance, pagination
   const turn1 = await runTravelAgent(
     {
       message: 'Нужен отель в Греции от 4 звезд, рейтинг от 7.5, бюджет до 3000 евро на 7 ночей',
-      session_id: sessionId,
+      session_id: clientCandidateId,
       client_context: { departure_city: 'Кишинёв (RMO)', nights: 7, default_currency: 'EUR' },
     },
     { runner: runner1 }
   );
 
-  assert.equal(turn1.session_id, sessionId);
+  // Сервер игнорирует неизвестный ID и выдаёт собственный UUID
+  const sessionId = turn1.session_id;
+  assert.notEqual(sessionId, clientCandidateId);
+  assert.match(sessionId, /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
   assert.ok(turn1.hotels.length > 0 && turn1.hotels.length <= 3);
   assert.equal(turn1.applied_filters.country, 'Греция');
   assert.equal(turn1.applied_filters.min_stars, 4);
@@ -200,6 +203,7 @@ test('Integration: Landmark disambiguation, events, vibe search, and missing-key
     { message: 'Хочу отель рядом с Колизеем', session_id: sessionId },
     { runner: landmarkRunner }
   );
+  const activeGeoSessionId = geoRes.session_id;
   assert.ok(geoRes.tools_used?.includes('search_nearby_places'));
   assert.ok(geoRes.hotels.every((h) => h.country === 'Италия'));
 
@@ -214,7 +218,7 @@ test('Integration: Landmark disambiguation, events, vibe search, and missing-key
 
   const vibeRes = await handleTravelAgentQuery(
     'Спокойный отдых без детей 18+ в Турции',
-    { session_id: sessionId },
+    { session_id: activeGeoSessionId },
     { runner: vibeRunner }
   );
   assert.ok(vibeRes.tools_used?.includes('search_by_vibe'));
@@ -224,13 +228,13 @@ test('Integration: Landmark disambiguation, events, vibe search, and missing-key
   const prevKey = process.env.GEMINI_API_KEY;
   delete process.env.GEMINI_API_KEY;
   try {
-    const noKeyRes = await runTravelAgent({ message: 'Привет, подбери отель', session_id: sessionId });
+    const noKeyRes = await runTravelAgent({ message: 'Привет, подбери отель', session_id: activeGeoSessionId });
     assert.equal(noKeyRes.error_code, 'MISSING_API_KEY');
     assert.deepEqual(noKeyRes.hotels, []);
     assert.ok(noKeyRes.reply.includes('GEMINI_API_KEY'));
   } finally {
     if (prevKey !== undefined) process.env.GEMINI_API_KEY = prevKey;
-    getDb().prepare('DELETE FROM ai_chat_sessions WHERE session_id = ?').run(sessionId);
+    getDb().prepare('DELETE FROM ai_chat_sessions WHERE session_id = ?').run(activeGeoSessionId);
   }
 });
 
@@ -244,6 +248,7 @@ test('Integration: Destinations, city events, hotel details, previous-subset fil
       : { text: 'Доступные безвизовые направления в Азии.' }
   );
   const destRes = await runTravelAgent({ message: 'Куда в Азию без визы?', session_id: sessionId }, { runner: destRunner });
+  const extSessionId = destRes.session_id;
   assert.ok(destRes.tools_used?.includes('search_destinations'));
 
   // 2. City events + nearby hotels
@@ -267,7 +272,7 @@ test('Integration: Destinations, city events, hotel details, previous-subset fil
       : { text: 'Вот события в Барселоне и ближайшие отели.' }
   );
   const evRes = await runTravelAgent(
-    { message: 'Хочу на концерт или фестиваль в Барселоне в декабре', session_id: sessionId },
+    { message: 'Хочу на концерт или фестиваль в Барселоне в декабре', session_id: extSessionId },
     { runner: evRunner }
   );
   assert.ok(evRes.events && evRes.events.length > 0);
@@ -287,7 +292,7 @@ test('Integration: Destinations, city events, hotel details, previous-subset fil
       : { text: 'Отсортировал эти варианты по питанию.' }
   );
   const prevRes = await runTravelAgent(
-    { message: 'А какие из них с лучшим питанием?', session_id: sessionId },
+    { message: 'А какие из них с лучшим питанием?', session_id: extSessionId },
     { runner: prevRunner }
   );
   const evHotelIds = new Set(evRes.hotels.map((h) => h.id));
@@ -300,7 +305,7 @@ test('Integration: Destinations, city events, hotel details, previous-subset fil
       : { text: 'Вот детали пляжа и отзывы по первому отелю.' }
   );
   const detailRes = await runTravelAgent(
-    { message: 'А что у него с пляжем?', session_id: sessionId },
+    { message: 'А что у него с пляжем?', session_id: extSessionId },
     { runner: detailRunner }
   );
   assert.equal(detailRes.selected_hotel_id, prevRes.hotels[0].id);
@@ -312,14 +317,14 @@ test('Integration: Destinations, city events, hotel details, previous-subset fil
       : { text: 'Начал заново: лучшие отели на Кипре.' }
   );
   const resetRes = await runTravelAgent(
-    { message: 'Начнем сначала. Хочу отдых на Кипре', session_id: sessionId },
+    { message: 'Начнем сначала. Хочу отдых на Кипре', session_id: extSessionId },
     { runner: resetRunner }
   );
   assert.equal(resetRes.applied_filters.country, 'Кипр');
   assert.equal(resetRes.applied_filters.city, undefined);
   assert.ok(resetRes.hotels.every((h) => h.country === 'Кипр'));
 
-  getDb().prepare('DELETE FROM ai_chat_sessions WHERE session_id = ?').run(sessionId);
+  getDb().prepare('DELETE FROM ai_chat_sessions WHERE session_id = ?').run(extSessionId);
 });
 
 test('Integration: Tool budget cap stops infinite tool loops cleanly', async () => {
@@ -350,5 +355,5 @@ test('Integration: Tool budget cap stops infinite tool loops cleanly', async () 
     }
   );
   assert.ok(res.reply.length > 0);
-  getDb().prepare('DELETE FROM ai_chat_sessions WHERE session_id = ?').run(sessionId);
+  getDb().prepare('DELETE FROM ai_chat_sessions WHERE session_id = ?').run(res.session_id);
 });
