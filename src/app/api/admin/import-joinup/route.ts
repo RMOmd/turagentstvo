@@ -11,7 +11,10 @@ export async function POST(req: NextRequest) {
 
   if (ids.length === 0) {
     const html = await (
-      await fetch('https://joinup.md/ru', { headers: { 'User-Agent': 'Mozilla/5.0' } })
+      await fetch('https://joinup.md/ru', {
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+        signal: AbortSignal.timeout(15_000),
+      })
     ).text();
     ids = [...new Set([...html.matchAll(/\/ru\/hotel\/(\d+)/g)].map((m) => m[1]))];
   }

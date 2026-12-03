@@ -13,19 +13,10 @@ function needsTranslation(text: string, lang: TargetLang): boolean {
   return true;
 }
 
-async function translateText(text: string, targetLang: TargetLang): Promise<string> {
-  if (!text.trim()) return text;
-  const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${targetLang}&dt=t&q=${encodeURIComponent(text)}`;
-  const res = await fetch(url, {
-    headers: { 'User-Agent': 'Mozilla/5.0' },
-    signal: AbortSignal.timeout(10000),
-  });
-  if (!res.ok) throw new Error(`Translate API ${res.status}`);
-  const data = (await res.json()) as [Array<[string, string]>, ...unknown[]];
-  if (!Array.isArray(data?.[0])) return text;
-  return data[0].map((part) => part?.[0] ?? '').join('');
-}
-
+/**
+ * Возвращает переводы коротких питчей из кэша БД; недостающие помечает флагом needs_translation = 1
+ * для офлайн-обработки скриптом scripts/translate-catalog.mjs.
+ */
 export async function POST(req: NextRequest) {
   const rl = checkRateLimit(`translate:${getClientIp(req)}`, 30, 60_000);
   if (!rl.allowed) {
@@ -47,7 +38,7 @@ export async function POST(req: NextRequest) {
       ? Array.from(new Set(body.ids.map(Number).filter((n) => Number.isInteger(n) && n > 0))).slice(0, 30)
       : [];
     if (ids.length === 0) {
-      return NextResponse.json({ translations: {} });
+      return NextResponse.json({ translations: {}, queued: 0 });
     }
 
     const db = getDb();
@@ -62,7 +53,7 @@ export async function POST(req: NextRequest) {
       .all(...ids) as Array<{ id: number; agent_summary: string; cached_pitch: string | null }>;
 
     const translations: Record<number, string> = {};
-    const toTranslate: Array<{ id: number; pitch: string }> = [];
+    const missingIds: number[] = [];
 
     for (const row of rows) {
       if (row.cached_pitch) {
@@ -72,31 +63,20 @@ export async function POST(req: NextRequest) {
       const summary = JSON.parse(row.agent_summary || '{}') as { pitch?: string };
       const pitch = summary.pitch?.trim() || '';
       if (!pitch) continue;
-      if (!needsTranslation(pitch, lang)) {
-        translations[row.id] = pitch;
-      } else {
-        toTranslate.push({ id: row.id, pitch });
+      translations[row.id] = pitch;
+      if (needsTranslation(pitch, lang)) {
+        missingIds.push(row.id);
       }
     }
 
-    if (toTranslate.length > 0) {
-      const updateStmt = db.prepare(`UPDATE hotels SET ${col} = ? WHERE id = ?`);
-      await Promise.all(
-        toTranslate.map(async ({ id, pitch }) => {
-          try {
-            const translated = await translateText(pitch, lang);
-            translations[id] = translated;
-            updateStmt.run(translated, id);
-          } catch {
-            // Skip failed item without breaking the batch
-          }
-        }),
-      );
+    if (missingIds.length > 0) {
+      const mPlaceholders = missingIds.map(() => '?').join(',');
+      db.prepare(`UPDATE hotels SET needs_translation = 1 WHERE id IN (${mPlaceholders})`).run(...missingIds);
     }
 
-    return NextResponse.json({ translations });
+    return NextResponse.json({ translations, queued: missingIds.length });
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Batch translation failed';
+    const message = error instanceof Error ? error.message : 'Batch translation lookup failed';
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }
