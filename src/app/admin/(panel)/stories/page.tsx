@@ -1,19 +1,44 @@
 import { Suspense } from 'react';
 import { requireAdminPage } from '@/lib/admin/auth';
-import { listAllStories } from '@/lib/stories-repo';
 import { getAllCountries } from '@/lib/hotels-repo';
-import StoriesManager from '@/components/admin/StoriesManager';
+import {
+  getStoriesAnalyticsReport,
+  getStoriesModuleSettings,
+  listCollectionsV2,
+  listHighlightsV2,
+  listStoriesV2,
+  listStoryMedia,
+} from '@/lib/stories-v2-repo';
+import TravelStoriesAdmin from '@/components/admin/stories/TravelStoriesAdmin';
 
 async function AdminStoriesContent() {
-  await requireAdminPage();
-  const stories = listAllStories();
+  const admin = await requireAdminPage();
+  const stories = listStoriesV2();
+  const highlights = listHighlightsV2();
+  const collections = listCollectionsV2();
+  const media = listStoryMedia();
+  const analytics = getStoriesAnalyticsReport(30);
+  const settings = getStoriesModuleSettings();
   const countries = getAllCountries();
-  return <StoriesManager initialStories={stories} countries={countries} />;
+
+  return (
+    <TravelStoriesAdmin
+      initialTab="dashboard"
+      initialStories={stories}
+      initialHighlights={highlights}
+      initialCollections={collections}
+      initialMedia={media}
+      initialAnalytics={analytics}
+      initialSettings={settings}
+      adminRole={admin.role}
+      countries={countries}
+    />
+  );
 }
 
 export default function AdminStoriesPage() {
   return (
-    <Suspense fallback={<div className="py-10 text-center text-xs text-[#0F1419]/50">Загрузка Stories...</div>}>
+    <Suspense fallback={<div className="py-10 text-center text-xs text-[#0F1419]/50">Загрузка Travel Stories...</div>}>
       <AdminStoriesContent />
     </Suspense>
   );
