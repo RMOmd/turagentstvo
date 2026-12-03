@@ -134,7 +134,8 @@ export async function POST(
         `SELECT id, agent_summary, full_description,
                 full_description_ru, full_description_ro, full_description_en,
                 pitch_ru, pitch_ro, pitch_en
-         FROM hotels WHERE id = ?`,
+         FROM hotels
+         WHERE id = ? AND (is_closed IS NULL OR is_closed = 0) AND (status IS NULL OR status = 'published')`,
       )
       .get(hotelId) as Record<string, unknown> | undefined;
 

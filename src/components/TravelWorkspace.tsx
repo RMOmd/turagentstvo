@@ -209,6 +209,14 @@ export default function TravelWorkspace({ initialCountries, initialHotels, initi
   };
 
   const formatPrice = (rubValue: number) => formatPriceInCurrency(rubValue, currency);
+  const fmtMetric = (hotel: Hotel, val: number) =>
+    hotel.data_quality === 'needs_verification' || val <= 0 ? t.noData : val.toFixed(1);
+  const fmtSeaDist = (hotel: Hotel) =>
+    hotel.data_quality === 'needs_verification' || hotel.sea_distance_m <= 0
+      ? t.noData
+      : hotel.sea_distance_m < 1000
+        ? `${hotel.sea_distance_m}м`
+        : `${(hotel.sea_distance_m / 1000).toFixed(0)}км`;
 
   const [todayIso, setTodayIso] = useState('');
 
@@ -1474,21 +1482,19 @@ export default function TravelWorkspace({ initialCountries, initialHotels, initi
                       <div className="grid grid-cols-4 gap-1.5 text-[11px]">
                         <div className="rounded-lg bg-[#F4F6F9] px-2 py-1">
                           <div className="text-[#0F1419]/50 flex items-center gap-0.5"><Utensils className="h-2.5 w-2.5" /> {t.food}</div>
-                          <div className="font-semibold">{h.food_score.toFixed(1)}</div>
+                          <div className="font-semibold">{fmtMetric(h, h.food_score)}</div>
                         </div>
                         <div className="rounded-lg bg-[#F4F6F9] px-2 py-1">
                           <div className="text-[#0F1419]/50 flex items-center gap-0.5"><Waves className="h-2.5 w-2.5" /> {t.beach}</div>
-                          <div className="font-semibold">{h.beach_score.toFixed(1)}</div>
+                          <div className="font-semibold">{fmtMetric(h, h.beach_score)}</div>
                         </div>
                         <div className="rounded-lg bg-[#F4F6F9] px-2 py-1">
                           <div className="text-[#0F1419]/50 flex items-center gap-0.5"><Volume2 className="h-2.5 w-2.5" /> {t.quiet}</div>
-                          <div className="font-semibold">{h.quiet_score.toFixed(1)}</div>
+                          <div className="font-semibold">{fmtMetric(h, h.quiet_score)}</div>
                         </div>
                         <div className="rounded-lg bg-[#F4F6F9] px-2 py-1">
                           <div className="text-[#0F1419]/50 flex items-center gap-0.5"><Landmark className="h-2.5 w-2.5" /> {t.sea}</div>
-                          <div className="font-semibold">
-                            {h.sea_distance_m < 1000 ? `${h.sea_distance_m}м` : `${(h.sea_distance_m / 1000).toFixed(0)}км`}
-                          </div>
+                          <div className="font-semibold">{fmtSeaDist(h)}</div>
                         </div>
                       </div>
                     </div>
@@ -1626,9 +1632,9 @@ export default function TravelWorkspace({ initialCountries, initialHotels, initi
                     {comparedHotels.map((h) => (
                       <tr key={h.id} className="border-b border-[#0F1419]/5">
                         <td className="py-2 pr-3 font-medium">{h.name}</td>
-                        <td className="py-2 pr-3">{h.food_score.toFixed(1)}</td>
-                        <td className="py-2 pr-3">{h.beach_score.toFixed(1)}</td>
-                        <td className="py-2 pr-3">{h.sea_distance_m} м</td>
+                        <td className="py-2 pr-3">{fmtMetric(h, h.food_score)}</td>
+                        <td className="py-2 pr-3">{fmtMetric(h, h.beach_score)}</td>
+                        <td className="py-2 pr-3">{fmtSeaDist(h)}</td>
                         <td className="py-2 font-semibold">{formatPrice(h.base_price_night_rub * nights)}</td>
                       </tr>
                     ))}
@@ -2015,11 +2021,11 @@ export default function TravelWorkspace({ initialCountries, initialHotels, initi
 
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 text-xs">
               <div className="rounded-xl bg-[#F4F6F9] p-3">
-                <div className="font-semibold text-[#007A87]">{t.food} ({detailHotel.food_score.toFixed(1)})</div>
+                <div className="font-semibold text-[#007A87]">{t.food} ({fmtMetric(detailHotel, detailHotel.food_score)})</div>
                 <p className="mt-1 text-[#0F1419]/75">{localizeText(detailHotel.agent_summary.food_note, lang)}</p>
               </div>
               <div className="rounded-xl bg-[#F4F6F9] p-3">
-                <div className="font-semibold text-[#007A87]">{t.beach} ({detailHotel.beach_score.toFixed(1)})</div>
+                <div className="font-semibold text-[#007A87]">{t.beach} ({fmtMetric(detailHotel, detailHotel.beach_score)})</div>
                 <p className="mt-1 text-[#0F1419]/75">{localizeText(detailHotel.agent_summary.beach_note, lang)}</p>
               </div>
               <div className="rounded-xl bg-[#F4F6F9] p-3">

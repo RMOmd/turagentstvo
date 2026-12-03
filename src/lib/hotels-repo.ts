@@ -73,6 +73,8 @@ function mapHotel(row: Record<string, unknown>): Hotel {
     pitch_ro: row.pitch_ro ? String(row.pitch_ro) : null,
     pitch_en: row.pitch_en ? String(row.pitch_en) : null,
     needs_rescore: Number(row.needs_rescore),
+    status: row.status === 'draft' ? 'draft' : 'published',
+    data_quality: row.data_quality ? String(row.data_quality) : 'complete',
     is_closed: Number(row.is_closed || 0),
     closed_reason: row.closed_reason ? String(row.closed_reason) : null,
     updated_at: String(row.updated_at),
@@ -147,6 +149,9 @@ const CITY_MATCH_SYNONYMS: Record<string, string[]> = {
   сусс: ['Sousse', 'Сусс'],
 };
 
+const PUBLIC_HOTEL_VISIBILITY_SQL =
+  "(is_closed IS NULL OR is_closed = 0) AND (status IS NULL OR status = 'published')";
+
 const HOTEL_SELECT_SQL = `SELECT *,
   (SELECT hotel_external_id FROM hotel_source_sync WHERE hotel_id = hotels.id AND source = 'tophotels' LIMIT 1) as tophotels_id,
   (SELECT COALESCE(source_url, CASE WHEN hotel_external_id LIKE 'http%' THEN hotel_external_id ELSE NULL END) FROM hotel_source_sync WHERE hotel_id = hotels.id AND source = 'tripadvisor' LIMIT 1) as tripadvisor_url,
@@ -176,24 +181,26 @@ const ALLOWED_SORT_COLUMNS = new Set([
   'base_price_night_rub',
 ]);
 
-export function getHotelById(id: number): Hotel | null {
+export function getHotelById(id: number, opts?: { includeDrafts?: boolean }): Hotel | null {
   if (!Number.isInteger(id) || id <= 0) return null;
   ensureSeeded();
   const db = getDb();
+  const visibility = opts?.includeDrafts ? '(is_closed IS NULL OR is_closed = 0)' : PUBLIC_HOTEL_VISIBILITY_SQL;
   const row = db
-    .prepare(`${HOTEL_SELECT_SQL} WHERE id = ? AND (is_closed IS NULL OR is_closed = 0) LIMIT 1`)
+    .prepare(`${HOTEL_SELECT_SQL} WHERE id = ? AND ${visibility} LIMIT 1`)
     .get(id) as Record<string, unknown> | undefined;
   return row ? mapHotel(row) : null;
 }
 
-export function getHotelsByIds(ids: number[]): Hotel[] {
+export function getHotelsByIds(ids: number[], opts?: { includeDrafts?: boolean }): Hotel[] {
   const cleanIds = Array.from(new Set(ids.filter((id) => Number.isInteger(id) && id > 0))).slice(0, 50);
   if (cleanIds.length === 0) return [];
   ensureSeeded();
   const db = getDb();
+  const visibility = opts?.includeDrafts ? '(is_closed IS NULL OR is_closed = 0)' : PUBLIC_HOTEL_VISIBILITY_SQL;
   const placeholders = cleanIds.map(() => '?').join(', ');
   const rows = db
-    .prepare(`${HOTEL_SELECT_SQL} WHERE id IN (${placeholders}) AND (is_closed IS NULL OR is_closed = 0)`)
+    .prepare(`${HOTEL_SELECT_SQL} WHERE id IN (${placeholders}) AND ${visibility}`)
     .all(...cleanIds) as Record<string, unknown>[];
   const byId = new Map<number, Hotel>();
   for (const r of rows) {
@@ -213,7 +220,7 @@ export function getAvailableCities(countries?: string[]): Array<{ country: strin
       .prepare(
         `SELECT country, city, COUNT(*) as count
          FROM hotels
-         WHERE (is_closed IS NULL OR is_closed = 0) AND country IN (${placeholders})
+         WHERE ${PUBLIC_HOTEL_VISIBILITY_SQL} AND country IN (${placeholders})
          GROUP BY country, city
          ORDER BY count DESC, city ASC`
       )
@@ -223,7 +230,7 @@ export function getAvailableCities(countries?: string[]): Array<{ country: strin
     .prepare(
       `SELECT country, city, COUNT(*) as count
        FROM hotels
-       WHERE (is_closed IS NULL OR is_closed = 0)
+       WHERE ${PUBLIC_HOTEL_VISIBILITY_SQL}
        GROUP BY country, city
        ORDER BY count DESC, city ASC`
     )
@@ -234,7 +241,9 @@ export function searchHotels(params: HotelSearchParams = {}): Hotel[] {
   ensureSeeded();
   const db = getDb();
 
-  const where: string[] = ['(is_closed IS NULL OR is_closed = 0)'];
+  const where: string[] = [
+    params.include_drafts ? '(is_closed IS NULL OR is_closed = 0)' : PUBLIC_HOTEL_VISIBILITY_SQL,
+  ];
   const values: (string | number)[] = [];
 
   if (params.q) {

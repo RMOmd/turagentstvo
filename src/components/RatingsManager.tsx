@@ -13,6 +13,8 @@ interface RatingHotelRow {
   city: string;
   stars: number;
   needs_rescore?: number;
+  status?: 'draft' | 'published';
+  data_quality?: string;
   is_closed?: number;
   closed_reason?: string | null;
   overall_score: number;
@@ -51,8 +53,12 @@ const LABELS: Record<
     filterUnrated: string;
     filterMissingAny: string;
     filterVerified: string;
+    filterDrafts: string;
     badgeNeedsAudit: string;
     badgeVerified: string;
+    badgeDraft: string;
+    publishBtn: string;
+    unpublishBtn: string;
     markForAudit: string;
     unmarkAudit: string;
     copyUnrated: string;
@@ -80,8 +86,12 @@ const LABELS: Record<
     filterUnrated: '⚠️ На перепроверку',
     filterMissingAny: 'Не хватает оценок',
     filterVerified: '✓ Проверенные',
+    filterDrafts: '📝 Черновики',
     badgeNeedsAudit: 'На перепроверку',
     badgeVerified: 'Проверен',
+    badgeDraft: 'Черновик',
+    publishBtn: 'Опубликовать',
+    unpublishBtn: 'В черновик',
     markForAudit: 'Пометить на проверку',
     unmarkAudit: 'Снять пометку',
     copyUnrated: 'Скопировать список на проверку',
@@ -108,8 +118,12 @@ const LABELS: Record<
     filterUnrated: '⚠️ De reverificat',
     filterMissingAny: 'Lipsesc evaluări',
     filterVerified: '✓ Verificate',
+    filterDrafts: '📝 Ciorne',
     badgeNeedsAudit: 'De verificat',
     badgeVerified: 'Verificat',
+    badgeDraft: 'Ciornă',
+    publishBtn: 'Publică',
+    unpublishBtn: 'În ciornă',
     markForAudit: 'Marchează pt. verificare',
     unmarkAudit: 'Elimină marcajul',
     copyUnrated: 'Copiază lista de verificat',
@@ -136,8 +150,12 @@ const LABELS: Record<
     filterUnrated: '⚠️ Needs audit',
     filterMissingAny: 'Missing some scores',
     filterVerified: '✓ Verified',
+    filterDrafts: '📝 Drafts',
     badgeNeedsAudit: 'Needs audit',
     badgeVerified: 'Verified',
+    badgeDraft: 'Draft',
+    publishBtn: 'Publish',
+    unpublishBtn: 'To draft',
     markForAudit: 'Mark for audit',
     unmarkAudit: 'Remove audit mark',
     copyUnrated: 'Copy unrated list',
@@ -163,10 +181,10 @@ export default function RatingsManager({ embeddedInAdmin = false }: { embeddedIn
   const [hotels, setHotels] = useState<RatingHotelRow[]>([]);
   const [countries, setCountries] = useState<string[]>([]);
   const [total, setTotal] = useState(0);
-  const [stats, setStats] = useState<{ total: number; unrated: number; verified: number } | null>(null);
+  const [stats, setStats] = useState<{ total: number; unrated: number; verified: number; drafts?: number } | null>(null);
   const [country, setCountry] = useState('');
   const [q, setQ] = useState('');
-  const [filterMode, setFilterMode] = useState<'unrated' | 'missing_any' | 'verified' | 'all'>('unrated');
+  const [filterMode, setFilterMode] = useState<'unrated' | 'missing_any' | 'verified' | 'draft' | 'all'>('unrated');
   const [copied, setCopied] = useState(false);
   const [page, setPage] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -257,6 +275,29 @@ export default function RatingsManager({ embeddedInAdmin = false }: { embeddedIn
       }
     } catch (err) {
       console.error('Failed to toggle closed', err);
+    }
+  }
+
+  async function toggleStatus(h: RatingHotelRow) {
+    try {
+      const res = await fetch('/api/admin/ratings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ hotelId: h.id, action: 'toggle_status' }),
+      });
+      const data = (await res.json()) as { ok: boolean; status?: 'draft' | 'published' };
+      if (res.ok && data.status) {
+        setHotels((prev) =>
+          prev.map((row) => (row.id === h.id ? { ...row, status: data.status } : row))
+        );
+        setStats((prev) => {
+          if (!prev) return prev;
+          const delta = data.status === 'draft' ? 1 : -1;
+          return { ...prev, drafts: Math.max(0, (prev.drafts ?? 0) + delta) };
+        });
+      }
+    } catch (err) {
+      console.error('Failed to toggle publish status', err);
     }
   }
 
@@ -523,6 +564,20 @@ export default function RatingsManager({ embeddedInAdmin = false }: { embeddedIn
             <button
               type="button"
               onClick={() => {
+                setFilterMode('draft');
+                setPage(0);
+              }}
+              className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition-all cursor-pointer ${
+                filterMode === 'draft'
+                  ? 'bg-slate-700 text-white shadow-xs'
+                  : 'bg-[#F4F6F9] text-[#0F1419]/80 hover:bg-slate-200'
+              }`}
+            >
+              {t.filterDrafts} {stats && typeof stats.drafts === 'number' ? `(${stats.drafts})` : ''}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
                 setFilterMode('all');
                 setPage(0);
               }}
@@ -613,6 +668,12 @@ export default function RatingsManager({ embeddedInAdmin = false }: { embeddedIn
                         Overall: {h.overall_score.toFixed(1)}
                       </span>
 
+                      {h.status === 'draft' && (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-slate-400 bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-slate-800">
+                          {t.badgeDraft}
+                        </span>
+                      )}
+
                       {/* Метка статуса аудита или закрытия */}
                       {h.is_closed === 1 ? (
                         <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-400 bg-rose-100 px-2.5 py-0.5 text-[11px] font-bold text-rose-900 animate-pulse">
@@ -638,6 +699,19 @@ export default function RatingsManager({ embeddedInAdmin = false }: { embeddedIn
                           {st.msg}
                         </span>
                       )}
+
+                      {/* Публикация / скрытие в черновик */}
+                      <button
+                        type="button"
+                        onClick={() => toggleStatus(h)}
+                        className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-all cursor-pointer ${
+                          h.status === 'draft'
+                            ? 'border-emerald-400 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                            : 'border-[#0F1419]/15 bg-white text-[#0F1419]/70 hover:bg-[#0F1419]/5'
+                        }`}
+                      >
+                        {h.status === 'draft' ? t.publishBtn : t.unpublishBtn}
+                      </button>
 
                       {/* Кнопка закрытия / открытия отеля */}
                       <button

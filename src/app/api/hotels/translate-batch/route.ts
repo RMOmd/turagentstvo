@@ -54,7 +54,11 @@ export async function POST(req: NextRequest) {
     const placeholders = ids.map(() => '?').join(',');
     const col = `pitch_${lang}`;
     const rows = db
-      .prepare(`SELECT id, agent_summary, ${col} as cached_pitch FROM hotels WHERE id IN (${placeholders})`)
+      .prepare(
+        `SELECT id, agent_summary, ${col} as cached_pitch
+         FROM hotels
+         WHERE id IN (${placeholders}) AND (is_closed IS NULL OR is_closed = 0) AND (status IS NULL OR status = 'published')`
+      )
       .all(...ids) as Array<{ id: number; agent_summary: string; cached_pitch: string | null }>;
 
     const translations: Record<number, string> = {};

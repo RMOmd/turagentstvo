@@ -53,6 +53,7 @@ export interface Hotel {
   city: string;
   stars: number;
   price_tier: PriceTier;
+  // Внутренняя базовая цена за ночь в RUB, используемая для расчётов туров с конвертацией через src/lib/fx.ts (переименование отложено отдельной задачей)
   base_price_night_rub: number;
   lat: number;
   lng: number;
@@ -88,6 +89,8 @@ export interface Hotel {
   nearest_event?: CityEvent | null;
   nearest_event_distance_km?: number | null;
   needs_rescore: number;
+  status?: 'draft' | 'published';
+  data_quality?: 'complete' | 'needs_verification' | string;
   is_closed?: number;
   closed_reason?: string | null;
   updated_at: string;
@@ -151,6 +154,7 @@ export interface HotelSearchParams {
   date_to?: string;
   only_verified?: boolean;
   only_unrated?: boolean;
+  include_drafts?: boolean;
   exclude_ids?: number[];
   offset?: number;
   sort_by?:

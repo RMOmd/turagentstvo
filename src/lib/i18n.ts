@@ -83,6 +83,7 @@ export const I18N = {
     chatBannerSub: 'Учитывает вылет из RMO, даты вылета, бюджет, 3 отзовика и афишу событий Европы.',
     applyStoryCta: 'Смотреть эти отели',
     chatErrorFallback: 'Не удалось получить ответ от AI-ассистента. Попробуйте ещё раз.',
+    noData: 'нет данных',
   },
   ro: {
     navSearch: 'Căutare',
@@ -166,6 +167,7 @@ export const I18N = {
     chatBannerSub: 'Ține cont de zboruri din RMO, date, buget, 3 surse de rating și evenimentele Europei.',
     applyStoryCta: 'Vezi aceste hoteluri',
     chatErrorFallback: 'Nu am putut obține răspuns de la asistentul AI. Încercați din nou.',
+    noData: 'fără date',
   },
   en: {
     navSearch: 'Search',
@@ -249,6 +251,7 @@ export const I18N = {
     chatBannerSub: 'Uses RMO flights, travel dates, budget, 3 rating sources & live European events.',
     applyStoryCta: 'View these hotels',
     chatErrorFallback: 'Could not reach the AI assistant right now. Please try again.',
+    noData: 'no data',
   },
 } as const;
 

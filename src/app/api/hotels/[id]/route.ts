@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
+import { getHotelById } from '@/lib/hotels-repo';
 import { ensureSeeded } from '@/lib/seed';
 import type { HotelReview } from '@/types/travel';
 
@@ -10,8 +11,13 @@ export async function GET(
   ensureSeeded();
   const { id } = await context.params;
   const hotelId = Number(id);
-  if (!Number.isFinite(hotelId)) {
+  if (!Number.isInteger(hotelId) || hotelId <= 0) {
     return NextResponse.json({ error: 'Invalid hotel id' }, { status: 400 });
+  }
+
+  const hotel = getHotelById(hotelId);
+  if (!hotel) {
+    return NextResponse.json({ error: 'Hotel not found' }, { status: 404 });
   }
 
   const db = getDb();

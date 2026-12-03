@@ -209,6 +209,8 @@ export async function GET(req: NextRequest) {
     where.push('(h.is_closed IS NULL OR h.is_closed = 0) AND ((h.google_score IS NOT NULL OR h.tripadvisor_score IS NOT NULL OR h.tophotels_score IS NOT NULL) AND h.needs_rescore = 0)');
   } else if (filterStatus === 'missing_any') {
     where.push('(h.is_closed IS NULL OR h.is_closed = 0) AND (h.google_score IS NULL OR h.tripadvisor_score IS NULL OR h.tophotels_score IS NULL)');
+  } else if (filterStatus === 'draft') {
+    where.push("h.status = 'draft'");
   } else if (filterStatus === 'all') {
     // no additional filter — allows viewing and restoring closed hotels too
   } else if (onlyMissing) {
@@ -224,6 +226,7 @@ export async function GET(req: NextRequest) {
   const rows = db
     .prepare(
       `SELECT h.id, h.name, h.country, h.city, h.stars, h.needs_rescore, h.is_closed, h.closed_reason,
+              h.status, h.data_quality,
               h.overall_score, h.tophotels_score, h.tripadvisor_score, h.google_score, h.total_reviews,
               (SELECT hotel_external_id FROM hotel_source_sync s WHERE s.hotel_id = h.id AND s.source = 'tophotels' LIMIT 1) as tophotels_id,
               (SELECT COALESCE(source_url, CASE WHEN hotel_external_id LIKE 'al%' THEN 'https://tophotels.ru/hotel/' || hotel_external_id ELSE NULL END) FROM hotel_source_sync s WHERE s.hotel_id = h.id AND s.source = 'tophotels' LIMIT 1) as tophotels_url,
@@ -248,11 +251,12 @@ export async function GET(req: NextRequest) {
       `SELECT 
          COUNT(*) as total,
          SUM(CASE WHEN needs_rescore = 1 OR (google_score IS NULL AND tripadvisor_score IS NULL AND tophotels_score IS NULL) THEN 1 ELSE 0 END) as unrated,
-         SUM(CASE WHEN (google_score IS NOT NULL OR tripadvisor_score IS NOT NULL OR tophotels_score IS NOT NULL) AND needs_rescore = 0 THEN 1 ELSE 0 END) as verified
+         SUM(CASE WHEN (google_score IS NOT NULL OR tripadvisor_score IS NOT NULL OR tophotels_score IS NOT NULL) AND needs_rescore = 0 THEN 1 ELSE 0 END) as verified,
+         SUM(CASE WHEN status = 'draft' THEN 1 ELSE 0 END) as drafts
        FROM hotels
        WHERE (is_closed IS NULL OR is_closed = 0)`,
     )
-    .get() as { total: number; unrated: number; verified: number };
+    .get() as { total: number; unrated: number; verified: number; drafts: number };
 
   return NextResponse.json({
     total: totalRow.c,
@@ -318,6 +322,16 @@ export async function POST(req: NextRequest) {
         hotelId,
       );
       return NextResponse.json({ ok: true, hotelId, is_closed: nextVal, closed_reason: nextReason });
+    }
+
+    if (body.action === 'toggle_status') {
+      const current = db.prepare('SELECT status FROM hotels WHERE id = ?').get(hotelId) as
+        | { status?: string | null }
+        | undefined;
+      if (!current) return NextResponse.json({ error: 'Hotel not found' }, { status: 404 });
+      const nextStatus = current.status === 'draft' ? 'published' : 'draft';
+      db.prepare('UPDATE hotels SET status = ?, updated_at = ? WHERE id = ?').run(nextStatus, now, hotelId);
+      return NextResponse.json({ ok: true, hotelId, status: nextStatus });
     }
 
     const hotel = db
