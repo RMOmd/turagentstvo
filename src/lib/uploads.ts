@@ -16,7 +16,7 @@ const MIME_BY_EXT: Record<string, string> = {
 export function resolveUploadsDir(): string {
   const configured = process.env.UPLOADS_DIR?.trim();
   if (configured) {
-    return path.isAbsolute(configured) ? configured : path.resolve(process.cwd(), configured);
+    return path.isAbsolute(configured) ? configured : path.resolve(/*turbopackIgnore: true*/ process.cwd(), configured);
   }
   return path.join(process.cwd(), 'data', 'uploads');
 }
@@ -90,8 +90,8 @@ export function resolveSafeUploadFilePath(
     }
   }
 
-  const root = path.resolve(resolveUploadsDir());
-  const candidate = path.resolve(root, ...segments);
+  const root = path.resolve(/*turbopackIgnore: true*/ resolveUploadsDir());
+  const candidate = path.resolve(/*turbopackIgnore: true*/ root, ...segments);
   const rootPrefix = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
   if (!candidate.startsWith(rootPrefix)) {
     return null;

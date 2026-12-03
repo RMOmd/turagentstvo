@@ -1,7 +1,8 @@
-import { NextResponse } from 'next/server';
+import { connection, NextResponse } from 'next/server';
 import { getFxRatesSnapshot } from '@/lib/fx';
 
 export async function GET() {
+  await connection();
   const fx = getFxRatesSnapshot();
   return NextResponse.json(
     { rates: fx.rates, updated_at: fx.updatedAt },

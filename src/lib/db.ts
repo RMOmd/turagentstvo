@@ -8,7 +8,7 @@ let loadedDbPath: string | null = null;
 export function resolveDbPath(): string {
   const configured = process.env.DB_PATH?.trim();
   if (configured) {
-    return path.isAbsolute(configured) ? configured : path.resolve(process.cwd(), configured);
+    return path.isAbsolute(configured) ? configured : path.resolve(/*turbopackIgnore: true*/ process.cwd(), configured);
   }
   return path.join(process.cwd(), 'data', 'aeroroute.db');
 }
