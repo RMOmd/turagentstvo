@@ -12,6 +12,17 @@ const PUBLIC_ROUTES = new Set([
   'api/countries/route.ts',
   'api/events/route.ts',
   'api/stories/route.ts',
+  'api/stories/feed/route.ts',
+  'api/stories/[id]/route.ts',
+  'api/stories/[id]/view/route.ts',
+  'api/stories/[id]/events/route.ts',
+  'api/highlights/route.ts',
+  'api/highlights/[id]/route.ts',
+  'api/highlights/[id]/stories/route.ts',
+  'api/highlights/[id]/view/route.ts',
+  'api/collections/route.ts',
+  'api/collections/[id]/route.ts',
+  'api/collections/[id]/stories/route.ts',
   'api/chat/route.ts',
   'api/bookings/route.ts',
   'api/fx/route.ts',
@@ -28,6 +39,7 @@ const SUPERADMIN_REQUIRED_ROUTES = new Set([
   'api/admin/events/import/route.ts',
   'api/admin/users/route.ts',
   'api/admin/users/[id]/route.ts',
+  'api/admin/stories/settings/route.ts',
 ]);
 
 function findRoutes(dir: string, base: string): string[] {
