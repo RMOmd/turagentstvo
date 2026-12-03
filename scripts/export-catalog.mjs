@@ -13,7 +13,14 @@ const PUBLIC_TABLES = [
   'hotel_ratings_history',
   'hotel_reviews',
   'city_events',
+  'story_media',
   'stories',
+  'highlights',
+  'highlight_stories',
+  'collections',
+  'collection_stories',
+  'story_destinations',
+  'stories_module_settings',
 ];
 
 function parseArg(flag, fallback) {
@@ -54,10 +61,16 @@ for (const privateTable of ['admin_sessions', 'ai_chat_sessions', 'bookings', 'a
     // Table may not exist yet on older snapshots
   }
 }
-try {
-  exportDb.exec('UPDATE stories SET created_by = NULL, updated_by = NULL;');
-} catch {
-  // Ignore if stories table lacks optional columns
+for (const table of ['stories', 'highlights', 'collections', 'story_media']) {
+  try {
+    if (table === 'story_media') {
+      exportDb.exec('UPDATE story_media SET created_by = NULL;');
+    } else {
+      exportDb.exec(`UPDATE ${table} SET created_by = NULL, updated_by = NULL;`);
+    }
+  } catch {
+    // Ignore if table/column does not exist yet
+  }
 }
 exportDb.exec('PRAGMA foreign_keys = ON;');
 exportDb.exec('VACUUM;');

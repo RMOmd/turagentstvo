@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -342,6 +343,354 @@ const MIGRATIONS: Migration[] = [
       addColumnIfMissing(db, 'bookings', 'children', 'INTEGER NOT NULL DEFAULT 0');
       addColumnIfMissing(db, 'bookings', 'client_total_display', 'TEXT');
       db.exec('CREATE INDEX IF NOT EXISTS idx_bookings_status ON bookings(status, created_at DESC);');
+    },
+  },
+  {
+    version: 3,
+    name: 'travel_stories_v2_module',
+    up: (db) => {
+      const legacyExists = Boolean(
+        db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='stories'").get()
+      );
+      const isLegacyStories = legacyExists && hasColumn(db, 'stories', 'ring_title_json');
+
+      if (isLegacyStories) {
+        const legacyBackupExists = Boolean(
+          db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='legacy_stories_v1'").get()
+        );
+        if (!legacyBackupExists) {
+          db.exec('ALTER TABLE stories RENAME TO legacy_stories_v1;');
+        }
+      }
+
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS story_media (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          storage_key TEXT UNIQUE NOT NULL,
+          media_url TEXT NOT NULL,
+          media_type TEXT NOT NULL DEFAULT 'image',
+          mime_type TEXT NOT NULL DEFAULT 'image/jpeg',
+          file_size INTEGER NOT NULL DEFAULT 0,
+          width INTEGER,
+          height INTEGER,
+          duration_seconds REAL,
+          poster_storage_key TEXT,
+          poster_url TEXT,
+          alt_text_json TEXT NOT NULL DEFAULT '{"ru":"","ro":"","en":""}',
+          focal_point_x REAL NOT NULL DEFAULT 50,
+          focal_point_y REAL NOT NULL DEFAULT 50,
+          created_by INTEGER REFERENCES admin_users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS stories (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          slug TEXT UNIQUE NOT NULL,
+          internal_name TEXT NOT NULL DEFAULT '',
+          title_json TEXT NOT NULL,
+          subtitle_json TEXT NOT NULL DEFAULT '{"ru":"","ro":"","en":""}',
+          description_json TEXT NOT NULL DEFAULT '{"ru":"","ro":"","en":""}',
+          caption_json TEXT NOT NULL DEFAULT '{"ru":"","ro":"","en":""}',
+          badge_json TEXT NOT NULL DEFAULT '{"ru":"","ro":"","en":""}',
+          bullets_json TEXT NOT NULL DEFAULT '{"ru":[],"ro":[],"en":[]}',
+          content_type TEXT NOT NULL DEFAULT 'general',
+          media_type TEXT NOT NULL DEFAULT 'image',
+          media_id INTEGER REFERENCES story_media(id) ON DELETE SET NULL,
+          media_url TEXT NOT NULL DEFAULT '',
+          poster_url TEXT,
+          text_position TEXT NOT NULL DEFAULT 'bottom',
+          status TEXT NOT NULL DEFAULT 'draft',
+          show_in_active_feed INTEGER NOT NULL DEFAULT 1,
+          active_from TEXT,
+          active_until TEXT,
+          timezone TEXT NOT NULL DEFAULT 'Europe/Chisinau',
+          priority INTEGER NOT NULL DEFAULT 100,
+          photo_duration_seconds INTEGER NOT NULL DEFAULT 6,
+          hotel_id INTEGER REFERENCES hotels(id) ON DELETE SET NULL,
+          country_code TEXT,
+          resort_city TEXT,
+          region TEXT,
+          offer_title_json TEXT,
+          offer_price REAL,
+          offer_currency TEXT,
+          offer_date_from TEXT,
+          offer_date_to TEXT,
+          offer_nights INTEGER,
+          offer_guests INTEGER,
+          offer_board TEXT,
+          offer_valid_from TEXT,
+          offer_valid_until TEXT,
+          offer_url TEXT,
+          cta_type TEXT NOT NULL DEFAULT 'none',
+          cta_label_json TEXT NOT NULL DEFAULT '{"ru":"","ro":"","en":""}',
+          cta_url TEXT,
+          filter_json TEXT NOT NULL DEFAULT '{}',
+          created_by INTEGER REFERENCES admin_users(id) ON DELETE SET NULL,
+          updated_by INTEGER REFERENCES admin_users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_stories_status ON stories(status);
+        CREATE INDEX IF NOT EXISTS idx_stories_feed_dates ON stories(show_in_active_feed, status, active_from, active_until, priority);
+        CREATE INDEX IF NOT EXISTS idx_stories_hotel ON stories(hotel_id);
+        CREATE INDEX IF NOT EXISTS idx_stories_media ON stories(media_id);
+
+        CREATE TABLE IF NOT EXISTS highlights (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          slug TEXT UNIQUE NOT NULL,
+          title_json TEXT NOT NULL,
+          description_json TEXT NOT NULL DEFAULT '{"ru":"","ro":"","en":""}',
+          cover_media_id INTEGER REFERENCES story_media(id) ON DELETE SET NULL,
+          cover_url TEXT NOT NULL DEFAULT '',
+          accent TEXT NOT NULL DEFAULT 'teal',
+          status TEXT NOT NULL DEFAULT 'draft',
+          sort_order INTEGER NOT NULL DEFAULT 100,
+          filter_json TEXT NOT NULL DEFAULT '{}',
+          created_by INTEGER REFERENCES admin_users(id) ON DELETE SET NULL,
+          updated_by INTEGER REFERENCES admin_users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_highlights_status_order ON highlights(status, sort_order, id);
+
+        CREATE TABLE IF NOT EXISTS highlight_stories (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          highlight_id INTEGER NOT NULL REFERENCES highlights(id) ON DELETE CASCADE,
+          story_id INTEGER NOT NULL REFERENCES stories(id) ON DELETE CASCADE,
+          sort_order INTEGER NOT NULL DEFAULT 100,
+          added_at TEXT NOT NULL,
+          UNIQUE(highlight_id, story_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_highlight_stories_order ON highlight_stories(highlight_id, sort_order, id);
+        CREATE INDEX IF NOT EXISTS idx_highlight_stories_story ON highlight_stories(story_id);
+
+        CREATE TABLE IF NOT EXISTS collections (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          slug TEXT UNIQUE NOT NULL,
+          title_json TEXT NOT NULL,
+          description_json TEXT NOT NULL DEFAULT '{"ru":"","ro":"","en":""}',
+          cover_media_id INTEGER REFERENCES story_media(id) ON DELETE SET NULL,
+          cover_url TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'draft',
+          sort_order INTEGER NOT NULL DEFAULT 100,
+          published_at TEXT,
+          expires_at TEXT,
+          created_by INTEGER REFERENCES admin_users(id) ON DELETE SET NULL,
+          updated_by INTEGER REFERENCES admin_users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_collections_status_order ON collections(status, sort_order, id);
+
+        CREATE TABLE IF NOT EXISTS collection_stories (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+          story_id INTEGER NOT NULL REFERENCES stories(id) ON DELETE CASCADE,
+          sort_order INTEGER NOT NULL DEFAULT 100,
+          added_at TEXT NOT NULL,
+          UNIQUE(collection_id, story_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_collection_stories_order ON collection_stories(collection_id, sort_order, id);
+
+        CREATE TABLE IF NOT EXISTS story_destinations (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          story_id INTEGER NOT NULL REFERENCES stories(id) ON DELETE CASCADE,
+          country_code TEXT,
+          region TEXT,
+          city TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_story_destinations_story ON story_destinations(story_id);
+        CREATE INDEX IF NOT EXISTS idx_story_destinations_country ON story_destinations(country_code);
+
+        CREATE TABLE IF NOT EXISTS story_views (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          story_id INTEGER NOT NULL REFERENCES stories(id) ON DELETE CASCADE,
+          viewer_id TEXT NOT NULL,
+          viewed_at TEXT NOT NULL,
+          completed INTEGER NOT NULL DEFAULT 0,
+          completion_percentage REAL NOT NULL DEFAULT 0,
+          session_id TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_story_views_viewer_story ON story_views(viewer_id, story_id);
+        CREATE INDEX IF NOT EXISTS idx_story_views_story_time ON story_views(story_id, viewed_at);
+
+        CREATE TABLE IF NOT EXISTS highlight_views (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          highlight_id INTEGER NOT NULL REFERENCES highlights(id) ON DELETE CASCADE,
+          viewer_id TEXT NOT NULL,
+          last_viewed_at TEXT NOT NULL,
+          last_seen_story_id INTEGER,
+          seen_story_ids_json TEXT NOT NULL DEFAULT '[]',
+          UNIQUE(highlight_id, viewer_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_highlight_views_viewer ON highlight_views(viewer_id, highlight_id);
+
+        CREATE TABLE IF NOT EXISTS story_events (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          story_id INTEGER REFERENCES stories(id) ON DELETE CASCADE,
+          highlight_id INTEGER REFERENCES highlights(id) ON DELETE CASCADE,
+          collection_id INTEGER REFERENCES collections(id) ON DELETE CASCADE,
+          event_type TEXT NOT NULL,
+          viewer_id TEXT NOT NULL,
+          session_id TEXT,
+          event_metadata_json TEXT NOT NULL DEFAULT '{}',
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_story_events_time ON story_events(created_at, event_type);
+        CREATE INDEX IF NOT EXISTS idx_story_events_story ON story_events(story_id, event_type);
+        CREATE INDEX IF NOT EXISTS idx_story_events_highlight ON story_events(highlight_id, event_type);
+
+        CREATE TABLE IF NOT EXISTS stories_module_settings (
+          key TEXT PRIMARY KEY,
+          value_json TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+      `);
+
+      const nowIso = new Date().toISOString();
+      db.prepare(
+        `INSERT OR IGNORE INTO stories_module_settings (key, value_json, updated_at) VALUES (?, ?, ?)`
+      ).run(
+        'config',
+        JSON.stringify({
+          editor_can_publish: true,
+          editor_can_delete: false,
+          editor_can_manage_collections: true,
+          default_photo_duration: 6,
+          video_completion_threshold: 90,
+          max_video_mb: 40,
+        }),
+        nowIso
+      );
+
+      // Перенос существующих записей из legacy_stories_v1 в highlights + stories + highlight_stories
+      if (isLegacyStories) {
+        const legacyRows = db
+          .prepare('SELECT * FROM legacy_stories_v1 ORDER BY sort_order ASC, id ASC')
+          .all() as Array<Record<string, unknown>>;
+
+        const findMediaStmt = db.prepare('SELECT id FROM story_media WHERE storage_key = ? LIMIT 1');
+        const insertMediaStmt = db.prepare(`
+          INSERT INTO story_media (
+            storage_key, media_url, media_type, mime_type, file_size, created_by, created_at
+          ) VALUES (?, ?, 'image', 'image/jpeg', 0, ?, ?)
+        `);
+
+        const ensureImageMedia = (rawUrl: string, createdBy: number | null, createdAt: string): number => {
+          const url = rawUrl.trim();
+          const key = `url:${crypto.createHash('sha1').update(url).digest('hex')}`;
+          const found = findMediaStmt.get(key) as { id: number } | undefined;
+          if (found) return found.id;
+          const ins = insertMediaStmt.run(key, url, createdBy, createdAt);
+          return Number(ins.lastInsertRowid);
+        };
+
+        const insertHighlight = db.prepare(`
+          INSERT INTO highlights (
+            slug, title_json, description_json, cover_media_id, cover_url, accent,
+            status, sort_order, filter_json, created_by, updated_by, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+
+        const insertStory = db.prepare(`
+          INSERT INTO stories (
+            slug, internal_name, title_json, subtitle_json, description_json, badge_json, bullets_json,
+            content_type, media_type, media_id, media_url, status, show_in_active_feed,
+            active_from, active_until, priority, photo_duration_seconds,
+            cta_type, cta_label_json, filter_json, created_by, updated_by, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'image', ?, ?, ?, ?, ?, ?, ?, 6, 'tours', ?, ?, ?, ?, ?, ?)
+        `);
+
+        const linkHighlightStory = db.prepare(`
+          INSERT OR IGNORE INTO highlight_stories (highlight_id, story_id, sort_order, added_at)
+          VALUES (?, ?, ?, ?)
+        `);
+
+        for (const legacy of legacyRows) {
+          const slug = String(legacy.slug || `highlight-${legacy.id}`);
+          const createdBy = legacy.created_by ? Number(legacy.created_by) : null;
+          const updatedBy = legacy.updated_by ? Number(legacy.updated_by) : null;
+          const createdAt = String(legacy.created_at || nowIso);
+          const updatedAt = String(legacy.updated_at || nowIso);
+          const coverUrl = String(legacy.ring_image_url || '');
+          const coverMediaId = coverUrl ? ensureImageMedia(coverUrl, createdBy, createdAt) : null;
+          const isActive = Number(legacy.is_active ?? 1) === 1;
+          const hlStatus = isActive ? 'published' : 'hidden';
+
+          const hlRes = insertHighlight.run(
+            slug,
+            String(legacy.ring_title_json || '{"ru":"Подборка","ro":"Selecție","en":"Highlight"}'),
+            JSON.stringify({ ru: '', ro: '', en: '' }),
+            coverMediaId,
+            coverUrl,
+            String(legacy.ring_accent || 'teal'),
+            hlStatus,
+            Number(legacy.sort_order ?? 100),
+            String(legacy.filter_json || '{}'),
+            createdBy,
+            updatedBy,
+            createdAt,
+            updatedAt
+          );
+          const highlightId = Number(hlRes.lastInsertRowid);
+
+          let slides: Array<Record<string, unknown>> = [];
+          try {
+            const parsed = JSON.parse(String(legacy.slides_json || '[]'));
+            if (Array.isArray(parsed)) slides = parsed;
+          } catch {
+            slides = [];
+          }
+
+          slides.forEach((sl, idx) => {
+            const slideImg = String(sl.image_url || coverUrl || '');
+            const slideMediaId = slideImg ? ensureImageMedia(slideImg, createdBy, createdAt) : coverMediaId;
+            const slideSlug = `${slug}-s${idx + 1}`;
+            const titleObj = (sl.title as Record<string, string>) || { ru: slug, ro: slug, en: slug };
+            const subtitleObj = (sl.subtitle as Record<string, string>) || { ru: '', ro: '', en: '' };
+            const badgeObj = (sl.badge as Record<string, string>) || { ru: '', ro: '', en: '' };
+            const bulletsObj = (sl.bullets as Record<string, string[]>) || { ru: [], ro: [], en: [] };
+            const ctaObj = (sl.cta_text as Record<string, string>) || {
+              ru: 'Смотреть эти отели',
+              ro: 'Vezi aceste hoteluri',
+              en: 'View these hotels',
+            };
+            const descObj = {
+              ru: (bulletsObj.ru ?? []).join('\n'),
+              ro: (bulletsObj.ro ?? []).join('\n'),
+              en: (bulletsObj.en ?? []).join('\n'),
+            };
+            const slideFilter = JSON.stringify(sl.filter || JSON.parse(String(legacy.filter_json || '{}')));
+
+            const stRes = insertStory.run(
+              slideSlug,
+              String(titleObj.ru || slideSlug),
+              JSON.stringify(titleObj),
+              JSON.stringify(subtitleObj),
+              JSON.stringify(descObj),
+              JSON.stringify(badgeObj),
+              JSON.stringify(bulletsObj),
+              'recommendation',
+              slideMediaId,
+              slideImg,
+              isActive ? 'published' : 'draft',
+              isActive ? 1 : 0,
+              legacy.starts_at ? String(legacy.starts_at) : null,
+              legacy.ends_at ? String(legacy.ends_at) : null,
+              Number(legacy.sort_order ?? 100) + idx,
+              JSON.stringify(ctaObj),
+              slideFilter,
+              createdBy,
+              updatedBy,
+              createdAt,
+              updatedAt
+            );
+            const storyId = Number(stRes.lastInsertRowid);
+            linkHighlightStory.run(highlightId, storyId, (idx + 1) * 10, createdAt);
+          });
+        }
+      }
     },
   },
 ];

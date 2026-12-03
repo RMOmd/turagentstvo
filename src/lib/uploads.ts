@@ -5,12 +5,19 @@ export interface DetectedImageType {
   mime: string;
 }
 
+export interface DetectedMediaType {
+  ext: '.jpg' | '.png' | '.gif' | '.webp' | '.mp4';
+  mime: string;
+  mediaType: 'image' | 'video';
+}
+
 const MIME_BY_EXT: Record<string, string> = {
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.png': 'image/png',
   '.webp': 'image/webp',
   '.gif': 'image/gif',
+  '.mp4': 'video/mp4',
 };
 
 export function resolveUploadsDir(): string {
@@ -73,6 +80,26 @@ export function detectImageMagicBytes(buf: Buffer): DetectedImageType | null {
     return { ext: '.webp', mime: 'image/webp' };
   }
 
+  return null;
+}
+
+/**
+ * Определяет MP4 (ISO BMFF) по боксу 'ftyp' в байтах 4..7.
+ */
+export function detectMp4MagicBytes(buf: Buffer): { ext: '.mp4'; mime: 'video/mp4' } | null {
+  if (!buf || buf.length < 12) return null;
+  // bytes 4..7 == 'ftyp' (0x66 0x74 0x79 0x70)
+  if (buf[4] === 0x66 && buf[5] === 0x74 && buf[6] === 0x79 && buf[7] === 0x70) {
+    return { ext: '.mp4', mime: 'video/mp4' };
+  }
+  return null;
+}
+
+export function detectStoryMediaMagicBytes(buf: Buffer): DetectedMediaType | null {
+  const img = detectImageMagicBytes(buf);
+  if (img) return { ...img, mediaType: 'image' };
+  const vid = detectMp4MagicBytes(buf);
+  if (vid) return { ...vid, mediaType: 'video' };
   return null;
 }
 
