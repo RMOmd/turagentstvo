@@ -23,6 +23,7 @@ import type { CityEvent, CountryInfo, Hotel, HotelReview, HotelSearchParams } fr
 import type { StoryRecord, StoryRingAccent } from '@/types/admin';
 import type { AgentResponse } from '@/lib/agent/travel-agent';
 import { I18N, localizeText, translateCountry, type Lang } from '@/lib/i18n';
+import { GOOGLE_MAPS_HOSTS, safeHttpsUrl, TRIPADVISOR_HOSTS } from '@/lib/safe-url';
 
 interface Props {
   initialCountries: CountryInfo[];
@@ -167,9 +168,15 @@ const formatSourceUrl = (hotel: Hotel, source: 'tophotels' | 'tripadvisor' | 'go
       : `https://tophotels.ru/hotels?search=${encodeURIComponent(hotel.name)}`;
   }
   if (source === 'tripadvisor') {
-    return hotel.tripadvisor_url || `https://www.tripadvisor.com/Search?q=${encodeURIComponent(hotel.name)}`;
+    return (
+      safeHttpsUrl(hotel.tripadvisor_url, TRIPADVISOR_HOSTS) ||
+      `https://www.tripadvisor.com/Search?q=${encodeURIComponent(hotel.name)}`
+    );
   }
-  return hotel.google_url || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(hotel.name)}`;
+  return (
+    safeHttpsUrl(hotel.google_url, GOOGLE_MAPS_HOSTS) ||
+    `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(hotel.name)}`
+  );
 };
 
 function getPageItems(current: number, total: number): (number | 'ellipsis')[] {

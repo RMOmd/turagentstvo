@@ -348,10 +348,18 @@ export default function RatingsManager({ embeddedInAdmin = false }: { embeddedIn
       );
       setStatusMap((prev) => ({
         ...prev,
-        [h.id]: {
-          ok: true,
-          msg: `${t.saved} · ${data.hotel.overall_score.toFixed(1)}`,
-        },
+        [h.id]: data.parse_failed
+          ? {
+              ok: false,
+              msg: `Сохранено (${data.hotel.overall_score.toFixed(1)}), но parse_failed: ${
+                data.parse_errors?.map((e: { source: string; error: string }) => `${e.source}: ${e.error}`).join('; ') ||
+                'ошибка авто-парсинга'
+              }`,
+            }
+          : {
+              ok: true,
+              msg: `${t.saved} · ${data.hotel.overall_score.toFixed(1)}`,
+            },
       }));
     } catch (err) {
       setStatusMap((prev) => ({

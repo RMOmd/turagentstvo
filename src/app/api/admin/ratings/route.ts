@@ -4,20 +4,52 @@ import { promisify } from 'node:util';
 import path from 'node:path';
 import { requireAdminApi } from '@/lib/admin/auth';
 import { getDb } from '@/lib/db';
+import { GOOGLE_MAPS_HOSTS, safeHttpsUrl, TRIPADVISOR_HOSTS } from '@/lib/safe-url';
 
 const execFileAsync = promisify(execFile);
+let googleParserBusy = false;
 
-async function parseGoogleMapsUrl(url: string): Promise<{ score5: number | null; reviewsCount: number }> {
+interface ExternalParseResult {
+  score5: number | null;
+  reviewsCount: number;
+  parseFailed?: boolean;
+  busy?: boolean;
+  error?: string;
+}
+
+async function parseGoogleMapsUrl(url: string): Promise<ExternalParseResult> {
+  if (googleParserBusy) {
+    return {
+      score5: null,
+      reviewsCount: 0,
+      busy: true,
+      error: 'Парсер Google Maps занят другим запросом, попробуйте через минуту',
+    };
+  }
+  googleParserBusy = true;
+  const pythonBin = process.env.PYTHON_BIN?.trim() || 'python3';
   try {
     const scriptPath = path.join(process.cwd(), 'scripts', 'parse_google_maps_url.py');
-    const { stdout } = await execFileAsync('python', [scriptPath, url], { timeout: 28_000 });
-    const parsed = JSON.parse(stdout.trim()) as { score5?: number | null; reviewsCount?: number };
+    const { stdout } = await execFileAsync(pythonBin, [scriptPath, url], { timeout: 28_000 });
+    const parsed = JSON.parse(stdout.trim()) as {
+      score5?: number | null;
+      reviewsCount?: number;
+      error?: string;
+    };
+    if (parsed.error) {
+      console.error('[admin/ratings] Google Maps parser error:', parsed.error);
+      return { score5: null, reviewsCount: 0, parseFailed: true, error: parsed.error };
+    }
     return {
       score5: typeof parsed.score5 === 'number' && parsed.score5 > 0 && parsed.score5 <= 5 ? parsed.score5 : null,
       reviewsCount: Number(parsed.reviewsCount || 0),
     };
-  } catch {
-    return { score5: null, reviewsCount: 0 };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error('[admin/ratings] Google Maps execFile failed:', msg);
+    return { score5: null, reviewsCount: 0, parseFailed: true, error: msg };
+  } finally {
+    googleParserBusy = false;
   }
 }
 
@@ -96,26 +128,54 @@ async function fetchTopHotelsRatingById(extId: string) {
   };
 }
 
-async function parseTripAdvisorUrl(url: string): Promise<{ score5: number | null; reviewsCount: number }> {
+async function parseTripAdvisorUrl(url: string): Promise<ExternalParseResult> {
   try {
-    const res = await fetch(url, {
-      headers: {
-        'User-Agent':
-          'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1',
-        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'Accept-Language': 'en-US,en;q=0.9',
-      },
-      signal: AbortSignal.timeout(12_000),
-    });
-    if (!res.ok) return { score5: null, reviewsCount: 0 };
+    let currentUrl = url;
+    let res: Response | null = null;
+    for (let hop = 0; hop < 4; hop++) {
+      res = await fetch(currentUrl, {
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1',
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9',
+        },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(12_000),
+      });
+
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get('location');
+        if (!location) {
+          return { score5: null, reviewsCount: 0, parseFailed: true, error: `Redirect ${res.status} without location` };
+        }
+        const resolved = safeHttpsUrl(new URL(location, currentUrl).toString(), TRIPADVISOR_HOSTS);
+        if (!resolved) {
+          console.error('[admin/ratings] Blocked TripAdvisor redirect target:', location);
+          return { score5: null, reviewsCount: 0, parseFailed: true, error: 'Redirect target host is not allowed' };
+        }
+        currentUrl = resolved;
+        continue;
+      }
+      break;
+    }
+
+    if (!res || !res.ok) {
+      const errMsg = `TripAdvisor HTTP ${res?.status ?? 'unknown'}`;
+      console.error('[admin/ratings]', errMsg);
+      return { score5: null, reviewsCount: 0, parseFailed: true, error: errMsg };
+    }
+
     const text = await res.text();
     const mRating = text.match(/"ratingValue":\s*"?([0-9.]+)"?/) || text.match(/([1-5]\.[0-9])\s*of\s*5/);
     const mReviews = text.match(/"reviewCount":\s*"?([0-9]+)"?/) || text.match(/([\d,]+)\s*reviews/i);
     const score5 = mRating && Number.isFinite(parseFloat(mRating[1])) ? parseFloat(mRating[1]) : null;
     const reviewsCount = mReviews ? parseInt(mReviews[1].replace(/,/g, ''), 10) || 0 : 0;
     return { score5, reviewsCount };
-  } catch {
-    return { score5: null, reviewsCount: 0 };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error('[admin/ratings] TripAdvisor fetch failed:', msg);
+    return { score5: null, reviewsCount: 0, parseFailed: true, error: msg };
   }
 }
 
@@ -278,6 +338,32 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Hotel not found' }, { status: 404 });
     }
 
+    const rawTaUrl = body.tripadvisorUrl?.trim() || null;
+    let taUrl: string | null = null;
+    if (rawTaUrl) {
+      taUrl = safeHttpsUrl(rawTaUrl, TRIPADVISOR_HOSTS);
+      if (!taUrl) {
+        return NextResponse.json(
+          { error: 'Недопустимый URL TripAdvisor: требуется https:// и официальный домен tripadvisor.*' },
+          { status: 400 },
+        );
+      }
+    }
+
+    const rawGUrl = body.googleUrl?.trim() || null;
+    let gUrl: string | null = null;
+    if (rawGUrl) {
+      gUrl = safeHttpsUrl(rawGUrl, GOOGLE_MAPS_HOSTS);
+      if (!gUrl) {
+        return NextResponse.json(
+          { error: 'Недопустимый URL Google Maps: требуется https://www.google.com/maps/... или https://maps.app.goo.gl/...' },
+          { status: 400 },
+        );
+      }
+    }
+
+    const parseErrors: Array<{ source: string; status: string; error: string }> = [];
+
     let thScore10 = hotel.tophotels_score;
     let thReviews = 0;
     let parsedTopHotels: { score5: number | null; score10: number | null; reviewsCount: number; extId: string; url: string } | null = null;
@@ -322,7 +408,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const taUrl = body.tripadvisorUrl?.trim() || null;
     if (taUrl) {
       upsertSync.run(hotelId, 'tripadvisor', taUrl, taUrl, now);
     }
@@ -337,16 +422,19 @@ export async function POST(req: NextRequest) {
       taScore10 = raw <= 5 ? Math.round(raw * 2 * 10) / 10 : Math.round(raw * 10) / 10;
       taReviews = Math.max(0, parseInt(String(body.tripadvisorReviews || 0), 10) || 0);
       insertHist.run(hotelId, 'tripadvisor', raw <= 5 ? raw : raw / 2, taReviews, taUrl, 'ok', null, now);
-    } else if (taUrl && /^https?:\/\/(www\.)?tripadvisor\./i.test(taUrl)) {
+    } else if (taUrl) {
       const parsedTa = await parseTripAdvisorUrl(taUrl);
       if (parsedTa.score5 != null) {
         taScore10 = Math.round(parsedTa.score5 * 2 * 10) / 10;
         taReviews = parsedTa.reviewsCount;
         insertHist.run(hotelId, 'tripadvisor', parsedTa.score5, taReviews, taUrl, 'ok', null, now);
+      } else if (parsedTa.parseFailed) {
+        const errMsg = parsedTa.error || 'Не удалось распознать рейтинг TripAdvisor';
+        insertHist.run(hotelId, 'tripadvisor', null, 0, taUrl, 'parse_failed', errMsg, now);
+        parseErrors.push({ source: 'tripadvisor', status: 'parse_failed', error: errMsg });
       }
     }
 
-    const gUrl = body.googleUrl?.trim() || null;
     if (gUrl) {
       upsertSync.run(hotelId, 'google', gUrl, gUrl, now);
     }
@@ -361,12 +449,25 @@ export async function POST(req: NextRequest) {
       gScore10 = raw <= 5 ? Math.round(raw * 2 * 10) / 10 : Math.round(raw * 10) / 10;
       gReviews = Math.max(0, parseInt(String(body.googleReviews || 0), 10) || 0);
       insertHist.run(hotelId, 'google', raw <= 5 ? raw : raw / 2, gReviews, gUrl, 'ok', null, now);
-    } else if (gUrl && /^https?:\/\/(www\.)?(google\.|maps\.app\.goo\.gl)/i.test(gUrl)) {
+    } else if (gUrl) {
       const parsedG = await parseGoogleMapsUrl(gUrl);
+      if (parsedG.busy) {
+        return NextResponse.json(
+          {
+            error: parsedG.error || 'Парсер Google Maps занят, попробуйте через минуту',
+            parse_status: 'busy',
+          },
+          { status: 429, headers: { 'Retry-After': '15' } },
+        );
+      }
       if (parsedG.score5 != null) {
         gScore10 = Math.round(parsedG.score5 * 2 * 10) / 10;
         gReviews = parsedG.reviewsCount;
         insertHist.run(hotelId, 'google', parsedG.score5, gReviews, gUrl, 'ok', null, now);
+      } else if (parsedG.parseFailed) {
+        const errMsg = parsedG.error || 'Не удалось запустить или распарсить Google Maps';
+        insertHist.run(hotelId, 'google', null, 0, gUrl, 'parse_failed', errMsg, now);
+        parseErrors.push({ source: 'google', status: 'parse_failed', error: errMsg });
       }
     }
 
@@ -443,6 +544,7 @@ export async function POST(req: NextRequest) {
         google_reviews: gReviews || latestBySource.get('google')?.reviews || 0,
       },
       parsedTopHotels,
+      ...(parseErrors.length > 0 ? { status: 'parse_failed', parse_failed: true, parse_errors: parseErrors } : {}),
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Failed to save ratings';
