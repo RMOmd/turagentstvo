@@ -22,6 +22,13 @@ import {
 import type { CityEvent, CountryInfo, Hotel, HotelReview, HotelSearchParams } from '@/types/travel';
 import type { StoryRecord, StoryRingAccent } from '@/types/admin';
 import type { AgentResponse } from '@/lib/agent/travel-agent';
+import {
+  DEFAULT_FX_RATES,
+  DEFAULT_FX_UPDATED_AT,
+  CURRENCY_META,
+  type FxRatesSnapshot,
+  type PublicCurrency,
+} from '@/lib/fx';
 import { I18N, localizeText, translateCountry, type Lang } from '@/lib/i18n';
 import { GOOGLE_MAPS_HOSTS, safeHttpsUrl, TRIPADVISOR_HOSTS } from '@/lib/safe-url';
 
@@ -30,6 +37,7 @@ interface Props {
   initialHotels: Hotel[];
   initialEvents?: CityEvent[];
   initialStories?: StoryRecord[];
+  initialFxRates?: FxRatesSnapshot;
 }
 
 function getStoryRingGradient(accent: StoryRingAccent, seen: boolean): string {
@@ -153,12 +161,11 @@ function handleHotelImageError(
   el.src = COUNTRY_IMAGES[country] || DEFAULT_TRAVEL_IMG;
 }
 
-type Currency = 'MDL' | 'USD' | 'EUR';
+type Currency = PublicCurrency;
 
-const CURRENCY_CONFIG: Record<Currency, { rate: number; symbol: string; prefix?: boolean }> = {
-  MDL: { rate: 0.2, symbol: ' MDL' },
-  USD: { rate: 0.011, symbol: '$', prefix: true },
-  EUR: { rate: 0.010, symbol: '€', prefix: true },
+const DEFAULT_CLIENT_FX: FxRatesSnapshot = {
+  rates: DEFAULT_FX_RATES,
+  updatedAt: DEFAULT_FX_UPDATED_AT,
 };
 
 const formatSourceUrl = (hotel: Hotel, source: 'tophotels' | 'tripadvisor' | 'google') => {
@@ -192,20 +199,28 @@ function getPageItems(current: number, total: number): (number | 'ellipsis')[] {
   return [1, 'ellipsis', current - 1, current, current + 1, 'ellipsis', total];
 }
 
-export default function TravelWorkspace({ initialCountries, initialHotels, initialEvents = [], initialStories = [] }: Props) {
+export default function TravelWorkspace({
+  initialCountries,
+  initialHotels,
+  initialEvents = [],
+  initialStories = [],
+  initialFxRates,
+}: Props) {
   const [countries] = useState<CountryInfo[]>(initialCountries);
   const [hotels, setHotels] = useState<Hotel[]>(initialHotels);
   const [events, setEvents] = useState<CityEvent[]>(initialEvents);
   const [stories] = useState<StoryRecord[]>(initialStories);
+  const fxRates = initialFxRates ?? DEFAULT_CLIENT_FX;
   const [loadingHotels, setLoadingHotels] = useState(false);
   const [currency, setCurrency] = useState<Currency>('MDL');
   const [lang, setLang] = useState<Lang>('ru');
   const t = I18N[lang];
 
   const formatPriceInCurrency = (rubValue: number, targetCurrency: Currency) => {
-    const cfg = CURRENCY_CONFIG[targetCurrency];
-    const val = Math.round(rubValue * cfg.rate).toLocaleString('ru-RU');
-    return cfg.prefix ? `${cfg.symbol}${val}` : `${val}${cfg.symbol}`;
+    const rate = fxRates.rates[targetCurrency] ?? DEFAULT_FX_RATES[targetCurrency];
+    const meta = CURRENCY_META[targetCurrency];
+    const val = Math.round(rubValue * rate).toLocaleString('ru-RU');
+    return meta.prefix ? `${meta.symbol}${val}` : `${val}${meta.symbol}`;
   };
 
   const formatPrice = (rubValue: number) => formatPriceInCurrency(rubValue, currency);
@@ -1505,7 +1520,7 @@ export default function TravelWorkspace({ initialCountries, initialHotels, initi
                           {formatPrice(h.base_price_night_rub * nights)}
                         </div>
                         <div className="text-[10px] text-[#0F1419]/50">
-                          {t.forNights.replace('{n}', String(nights))}
+                          {t.forNights.replace('{n}', String(nights))} · {t.fxRateNote.replace('{date}', fxRates.updatedAt)}
                         </div>
                       </div>
 

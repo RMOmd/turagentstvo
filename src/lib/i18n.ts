@@ -84,6 +84,7 @@ export const I18N = {
     applyStoryCta: 'Смотреть эти отели',
     chatErrorFallback: 'Не удалось получить ответ от AI-ассистента. Попробуйте ещё раз.',
     noData: 'нет данных',
+    fxRateNote: 'курс от {date}',
   },
   ro: {
     navSearch: 'Căutare',
@@ -168,6 +169,7 @@ export const I18N = {
     applyStoryCta: 'Vezi aceste hoteluri',
     chatErrorFallback: 'Nu am putut obține răspuns de la asistentul AI. Încercați din nou.',
     noData: 'fără date',
+    fxRateNote: 'curs din {date}',
   },
   en: {
     navSearch: 'Search',
@@ -252,6 +254,7 @@ export const I18N = {
     applyStoryCta: 'View these hotels',
     chatErrorFallback: 'Could not reach the AI assistant right now. Please try again.',
     noData: 'no data',
+    fxRateNote: 'FX rate {date}',
   },
 } as const;
 

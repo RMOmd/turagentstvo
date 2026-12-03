@@ -1,18 +1,14 @@
+import { DEFAULT_FX_RATES, DEFAULT_FX_UPDATED_AT, getFxRatesSnapshot } from '@/lib/fx';
 import type { ChatCurrency, ExtendedCurrency } from './gemini-types';
 
 /**
  * Централизованная конфигурация курсов валют относительно базовой колонки БД (base_price_night_rub).
- * Синхронизирована с TravelWorkspace.tsx (CURRENCY_CONFIG).
+ * Источник правды: таблица fx_rates через src/lib/fx.ts.
  */
 export const FX_CONFIG = {
-  source: 'AERO // ROUTE static catalog conversion table (synchronized with UI)',
-  updated_at: '2026-12-02',
-  rates_from_rub: {
-    MDL: 0.2,
-    USD: 0.011,
-    EUR: 0.01,
-    RUB: 1,
-  } as Record<ExtendedCurrency, number>,
+  source: 'AERO // ROUTE SQLite fx_rates (src/lib/fx.ts)',
+  updated_at: DEFAULT_FX_UPDATED_AT,
+  rates_from_rub: DEFAULT_FX_RATES as Record<ExtendedCurrency, number>,
 };
 
 export type BudgetScope =
@@ -95,6 +91,7 @@ export function normalizeCurrencyCode(raw?: string | null): ExtendedCurrency | n
  * учитывая валюту, период (сутки vs весь тур) и состав гостей (общий бюджет vs на человека).
  */
 export function convertBudgetToMaxRubPerNight(input: BudgetConversionInput): BudgetConversionResult {
+  const fx = getFxRatesSnapshot();
   const effectiveNights = Math.max(1, Math.min(60, Math.round(input.nights ?? 7)));
   const adults = Math.max(1, Math.min(12, Math.round(input.adults ?? 2)));
   const children = Math.max(0, Math.min(10, Math.round(input.children ?? 0)));
@@ -106,7 +103,7 @@ export function convertBudgetToMaxRubPerNight(input: BudgetConversionInput): Bud
       clarification_reason: 'invalid_amount',
       effective_nights: effectiveNights,
       effective_guests: effectiveGuests,
-      fx_updated_at: FX_CONFIG.updated_at,
+      fx_updated_at: fx.updatedAt,
     };
   }
 
@@ -118,13 +115,13 @@ export function convertBudgetToMaxRubPerNight(input: BudgetConversionInput): Bud
       clarification_reason: 'missing_currency',
       effective_nights: effectiveNights,
       effective_guests: effectiveGuests,
-      fx_updated_at: FX_CONFIG.updated_at,
+      fx_updated_at: fx.updatedAt,
     };
   }
 
   const currencyUsed: ExtendedCurrency = parsedCurrency ?? input.defaultCurrency ?? 'EUR';
   const scopeUsed: BudgetScope = input.scope ?? 'total_trip';
-  const rate = FX_CONFIG.rates_from_rub[currencyUsed];
+  const rate = fx.rates[currencyUsed] ?? FX_CONFIG.rates_from_rub[currencyUsed];
 
   let groupTotalInCurrency: number;
   if (scopeUsed === 'per_night') {
@@ -168,12 +165,13 @@ export function convertBudgetToMaxRubPerNight(input: BudgetConversionInput): Bud
     effective_nights: effectiveNights,
     effective_guests: effectiveGuests,
     formatted_label: `до ${amountLabel} ${scopeSuffix}`,
-    fx_updated_at: FX_CONFIG.updated_at,
+    fx_updated_at: fx.updatedAt,
   };
 }
 
 export function formatRubAmount(rub: number, currency: ExtendedCurrency): string {
-  const rate = FX_CONFIG.rates_from_rub[currency];
+  const fx = getFxRatesSnapshot();
+  const rate = fx.rates[currency] ?? FX_CONFIG.rates_from_rub[currency];
   const val = Math.round(rub * rate).toLocaleString('ru-RU');
   if (currency === 'USD') return `$${val}`;
   if (currency === 'EUR') return `€${val}`;

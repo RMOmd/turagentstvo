@@ -3,6 +3,7 @@ import { connection } from 'next/server';
 import { getAllCountries, searchHotels } from '@/lib/hotels-repo';
 import { searchCityEvents } from '@/lib/events-repo';
 import { getPublicStories } from '@/lib/stories-repo';
+import { getFxRatesSnapshot } from '@/lib/fx';
 import TravelWorkspace from '@/components/TravelWorkspace';
 
 async function LiveTravelWorkspace() {
@@ -23,6 +24,7 @@ async function LiveTravelWorkspace() {
   });
   const events = searchCityEvents({ date_from: dateFrom, date_to: dateTo, limit: 150 });
   const stories = getPublicStories();
+  const fxRates = getFxRatesSnapshot();
 
   return (
     <TravelWorkspace
@@ -30,6 +32,7 @@ async function LiveTravelWorkspace() {
       initialHotels={hotels}
       initialEvents={events}
       initialStories={stories}
+      initialFxRates={fxRates}
     />
   );
 }
