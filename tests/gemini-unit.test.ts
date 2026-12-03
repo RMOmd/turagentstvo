@@ -17,9 +17,11 @@ import { getGeminiConfig } from '@/lib/ai/gemini-config';
 import { GeminiAgentError, classifyGeminiError, sanitizeSensitiveText } from '@/lib/ai/gemini-errors';
 import { searchHotels } from '@/lib/hotels-repo';
 import { searchCityEvents } from '@/lib/events-repo';
+import { getFxRatesSnapshot } from '@/lib/fx';
 import type { GeminiRunner } from '@/lib/ai/gemini-types';
 
 test('Budget conversion handles total trip, per night, per person, and missing currency', () => {
+  const { rates } = getFxRatesSnapshot();
   const trip = convertBudgetToMaxRubPerNight({
     amount: 1200,
     currency: 'EUR',
@@ -31,7 +33,7 @@ test('Budget conversion handles total trip, per night, per person, and missing c
   });
   assert.equal(trip.ok, true);
   assert.equal(trip.currency_used, 'EUR');
-  assert.equal(trip.max_price_night_rub, Math.floor(1200 / (7 * 0.01)));
+  assert.equal(trip.max_price_night_rub, Math.floor(1200 / (7 * rates.EUR)));
 
   const perNight = convertBudgetToMaxRubPerNight({
     amount: 100,
@@ -41,7 +43,7 @@ test('Budget conversion handles total trip, per night, per person, and missing c
     defaultCurrency: 'MDL',
   });
   assert.equal(perNight.ok, true);
-  assert.equal(perNight.max_price_night_rub, Math.floor(700 / (7 * 0.01)));
+  assert.equal(perNight.max_price_night_rub, Math.floor(700 / (7 * rates.EUR)));
 
   const perPerson = convertBudgetToMaxRubPerNight({
     amount: 500,
@@ -53,7 +55,7 @@ test('Budget conversion handles total trip, per night, per person, and missing c
     defaultCurrency: 'MDL',
   });
   assert.equal(perPerson.ok, true);
-  assert.equal(perPerson.max_price_night_rub, Math.floor(1000 / (7 * 0.011)));
+  assert.equal(perPerson.max_price_night_rub, Math.floor(1000 / (7 * rates.USD)));
 
   const ambiguous = convertBudgetToMaxRubPerNight({
     amount: 1000,

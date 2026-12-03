@@ -8,6 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "test": "node --no-warnings --import ./tests/register-alias.mjs --test tests/*.test.ts",
+    "test:ci": "node --no-warnings --import ./tests/register-alias.mjs --test tests/api-auth-guard.test.ts tests/security-hardening.test.ts",
     "catalog:export": "node scripts/export-catalog.mjs",
     "catalog:import": "node scripts/import-catalog.mjs",
     "sync:ratings": "node scripts/sync-all-ratings.mjs",
