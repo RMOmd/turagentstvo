@@ -6,6 +6,12 @@ import {
   ensureAdminSeeded,
   verifyPassword,
 } from '@/lib/admin/auth';
+import {
+  checkLoginRateLimit,
+  clearEmailLoginAttempts,
+  recordFailedLoginAttempt,
+} from '@/lib/admin/login-rate-limit';
+import { getClientIp } from '@/lib/client-ip';
 import type { AdminRole } from '@/types/admin';
 
 export async function POST(req: NextRequest) {
@@ -20,6 +26,21 @@ export async function POST(req: NextRequest) {
 
   if (!email || !password) {
     return NextResponse.json({ error: 'Введите email и пароль' }, { status: 400 });
+  }
+
+  const clientIp = getClientIp(req);
+  const limitStatus = checkLoginRateLimit(clientIp, email);
+  if (limitStatus.blocked) {
+    return NextResponse.json(
+      { error: 'Слишком много попыток входа. Попробуйте позже.' },
+      {
+        status: 429,
+        headers: {
+          'Retry-After': String(limitStatus.retryAfterSec),
+          'Cache-Control': 'no-store',
+        },
+      }
+    );
   }
 
   const db = getDb();
@@ -37,9 +58,11 @@ export async function POST(req: NextRequest) {
     | undefined;
 
   if (!userRow || userRow.is_active !== 1 || !verifyPassword(password, userRow.password_hash)) {
+    recordFailedLoginAttempt(clientIp, email);
     return NextResponse.json({ error: 'Неверный email или пароль' }, { status: 401 });
   }
 
+  clearEmailLoginAttempts(email);
   const { token, expiresAt } = createAdminSession(userRow.id);
   const res = NextResponse.json(
     {
