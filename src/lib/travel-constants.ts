@@ -2,7 +2,7 @@ import type React from 'react';
 import type { StoryRingAccent } from '@/types/admin';
 import type { CityEvent, Hotel, HotelSearchParams } from '@/types/travel';
 import type { Lang } from '@/lib/i18n';
-import type { PublicCurrency } from '@/lib/fx';
+import type { PublicCurrency } from '@/lib/fx-constants';
 import { GOOGLE_MAPS_HOSTS, safeHttpsUrl, TRIPADVISOR_HOSTS } from '@/lib/safe-url';
 
 export type Currency = PublicCurrency;

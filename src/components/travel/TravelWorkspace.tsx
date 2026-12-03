@@ -10,7 +10,7 @@ import {
   DEFAULT_FX_RATES,
   DEFAULT_FX_UPDATED_AT,
   type FxRatesSnapshot,
-} from '@/lib/fx';
+} from '@/lib/fx-constants';
 import { I18N, type Lang } from '@/lib/i18n';
 import type { ChatMessage, Currency } from '@/lib/travel-constants';
 import { useHotelFilters } from './hooks/useHotelFilters';
